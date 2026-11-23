@@ -1,0 +1,222 @@
+diff --git a/internal/provisioning/hostagent/util/dpu_mode.go b/internal/provisioning/hostagent/util/dpu_mode.go
+index e3474686e..32197fae6 100644
+--- a/internal/provisioning/hostagent/util/dpu_mode.go
++++ b/internal/provisioning/hostagent/util/dpu_mode.go
+@@ -20,17 +20,48 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"strings"
+ 
+ 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
++
++	"k8s.io/klog/v2"
++)
++
++const (
++	mlxconfigBin       = "/usr/bin/mlxconfig"
++	mlxconfigModeParam = "INTERNAL_CPU_OFFLOAD_ENGINE"
+ )
+ 
++// errUnsupportedDPUMode marks dms-cli having answered with a mode neither dpu nor nic map to.
++var errUnsupportedDPUMode = errors.New("unsupported DPU mode")
++
+ func GetDPUMode(ctx context.Context, pciAddress string) (provisioningv1.DpuModeType, error) {
+ 	return getDPUMode(pciAddress, RunBash)
+ }
+ 
+ func getDPUMode(pciAddress string, runBash func(string) (bytes.Buffer, bytes.Buffer, error)) (provisioningv1.DpuModeType, error) {
++	// dms-cli resolves the target through dmspe, which fails on DOCA 3.5.0, so fall back to
++	// reading the same NVConfig parameter over PCI. See the design doc in docs/superpowers/specs.
++	mode, dmsErr := dpuModeFromDMS(pciAddress, runBash)
++	if dmsErr == nil {
++		return mode, nil
++	}
++	// dms-cli answered, but with a mode this build does not understand. That is a contract
++	// change to surface, not a reader failure to work around.
++	if errors.Is(dmsErr, errUnsupportedDPUMode) {
++		return "", dmsErr
++	}
++	mode, mlxErr := dpuModeFromMlxconfig(pciAddress, runBash)
++	if mlxErr == nil {
++		klog.Warningf("dms-cli could not read the DPU mode of %s (%v); read %s from NVConfig instead", pciAddress, dmsErr, mode)
++		return mode, nil
++	}
++	return "", errors.Join(dmsErr, mlxErr)
++}
++
++func dpuModeFromDMS(pciAddress string, runBash func(string) (bytes.Buffer, bytes.Buffer, error)) (provisioningv1.DpuModeType, error) {
+ 	// dmsc reports /nvidia/mode/state/mode as DPU on a DPU running in NIC mode, so the mode
+ 	// is read through dms-cli, which reports it correctly. The dms-cli target needs both the
+ 	// PCI domain and the function.
+@@ -59,8 +90,39 @@ func getDPUMode(pciAddress string, runBash func(string) (bytes.Buffer, bytes.Buf
+ 	case string(provisioningv1.NicMode):
+ 		return provisioningv1.NicMode, nil
+ 	default:
+-		return "", fmt.Errorf("unsupported DPU mode %q", resp.OperatingMode)
++		return "", fmt.Errorf("%w %q", errUnsupportedDPUMode, resp.OperatingMode)
++	}
++}
++
++// dpuModeFromMlxconfig reads the same NVConfig parameter dms-cli maps operating-mode to. With -e,
++// mlxconfig prints Name Default Current Next Boot, so the mode is the Current column: the value
++// the DPU is running now. The Default column is what dmsc wrongly reports (see the design doc).
++func dpuModeFromMlxconfig(pciAddress string, runBash func(string) (bytes.Buffer, bytes.Buffer, error)) (provisioningv1.DpuModeType, error) {
++	cmd := fmt.Sprintf("%s -d %s -e q %s", mlxconfigBin, pciAddress, mlxconfigModeParam)
++	stdout, stderr, err := runBash(cmd)
++	if err != nil {
++		return "", fmt.Errorf("failed to run cmd: %s, err: %w, stdout: %s, stderr: %s", cmd, err, stdout.String(), stderr.String())
++	}
++
++	for _, line := range strings.Split(stdout.String(), "\n") {
++		// mlxconfig marks a parameter whose value differs from its default with a leading "*",
++		// which must be dropped before splitting or it becomes a field of its own.
++		line = strings.TrimPrefix(strings.TrimSpace(line), "*")
++		fields := strings.Fields(line)
++		if len(fields) < 4 || fields[0] != mlxconfigModeParam {
++			continue
++		}
++		value, _, _ := strings.Cut(strings.TrimPrefix(fields[len(fields)-2], "*"), "(")
++		switch strings.ToUpper(value) {
++		case "ENABLED":
++			return provisioningv1.DpuMode, nil
++		case "DISABLED":
++			return provisioningv1.NicMode, nil
++		default:
++			return "", fmt.Errorf("unsupported %s value %q", mlxconfigModeParam, value)
++		}
+ 	}
++	return "", fmt.Errorf("%s not found in mlxconfig output", mlxconfigModeParam)
+ }
+ 
+ func SetDPUMode(pciAddress string) error {
+diff --git a/internal/provisioning/hostagent/util/dpu_mode_test.go b/internal/provisioning/hostagent/util/dpu_mode_test.go
+index c6e6ad908..193da6b5f 100644
+--- a/internal/provisioning/hostagent/util/dpu_mode_test.go
++++ b/internal/provisioning/hostagent/util/dpu_mode_test.go
+@@ -18,6 +18,7 @@ package util
+ 
+ import (
+ 	"bytes"
++	"errors"
+ 	"fmt"
+ 	"testing"
+ 
+@@ -152,3 +153,115 @@ func TestGetDPUMode_CommandFailureContext(t *testing.T) {
+ 	assert.Contains(t, err.Error(), "connection refused")
+ 	assert.ErrorIs(t, err, cause)
+ }
++
++// runBashScript answers each command with the next scripted result; it records the commands.
++func runBashScript(results ...bashResult) (func(string) (bytes.Buffer, bytes.Buffer, error), *[]string) {
++	var cmds []string
++	i := 0
++	return func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
++		cmds = append(cmds, cmd)
++		r := results[i]
++		if i < len(results)-1 {
++			i++
++		}
++		var stdout, stderr bytes.Buffer
++		stdout.WriteString(r.stdout)
++		stderr.WriteString(r.stderr)
++		return stdout, stderr, r.err
++	}, &cmds
++}
++
++type bashResult struct {
++	stdout, stderr string
++	err            error
++}
++
++func mlxconfigFixture(defaultVal, currentVal, nextVal string) string {
++	return "Device #1:\nConfigurations:  Default  Current  Next Boot\n" +
++		"        INTERNAL_CPU_OFFLOAD_ENGINE  " + defaultVal + "  " + currentVal + "  " + nextVal + "\n"
++}
++
++func TestGetDPUMode_MlxconfigFallback(t *testing.T) {
++	tests := []struct {
++		name         string
++		mlxOut       string
++		expectedMode provisioningv1.DpuModeType
++	}{
++		{"current ENABLED", mlxconfigFixture("ENABLED(0)", "ENABLED(0)", "ENABLED(0)"), provisioningv1.DpuMode},
++		{"current DISABLED", mlxconfigFixture("DISABLED(1)", "DISABLED(1)", "DISABLED(1)"), provisioningv1.NicMode},
++		{"default differs from current", mlxconfigFixture("ENABLED(0)", "DISABLED(1)", "DISABLED(1)"), provisioningv1.NicMode},
++		{"star marker on line", "*       INTERNAL_CPU_OFFLOAD_ENGINE  ENABLED(0)  DISABLED(1)  ENABLED(0)", provisioningv1.NicMode},
++		{"star marker on value", "        INTERNAL_CPU_OFFLOAD_ENGINE  ENABLED(0)  *DISABLED(1)  ENABLED(0)", provisioningv1.NicMode},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			runBash, cmds := runBashScript(
++				bashResult{err: fmt.Errorf("exit status 3")},
++				bashResult{stdout: tt.mlxOut},
++			)
++			mode, err := getDPUMode(testPCIAddress, runBash)
++			require.NoError(t, err)
++			assert.Equal(t, tt.expectedMode, mode)
++			require.Len(t, *cmds, 2)
++			assert.Equal(t, "/usr/bin/mlxconfig -d "+testPCIAddress+" -e q INTERNAL_CPU_OFFLOAD_ENGINE", (*cmds)[1])
++		})
++	}
++}
++
++func TestGetDPUMode_MlxconfigFallbackErrors(t *testing.T) {
++	tests := []struct {
++		name    string
++		mlxOut  string
++		mlxErr  error
++		wantErr string
++	}{
++		{"parameter line absent", "Device #1:\nConfigurations:  Default  Current  Next Boot\n", nil, "INTERNAL_CPU_OFFLOAD_ENGINE"},
++		{"unknown value", mlxconfigFixture("ENABLED(0)", "NA(2)", "ENABLED(0)"), nil, "NA"},
++		{"mlxconfig missing", "", fmt.Errorf("exit status 127"), "/usr/bin/mlxconfig"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			runBash, _ := runBashScript(
++				bashResult{err: fmt.Errorf("exit status 3"), stderr: "target not found"},
++				bashResult{stdout: tt.mlxOut, err: tt.mlxErr},
++			)
++			mode, err := getDPUMode(testPCIAddress, runBash)
++			require.Error(t, err)
++			assert.Empty(t, mode)
++			assert.Contains(t, err.Error(), "target not found")
++			assert.Contains(t, err.Error(), tt.wantErr)
++		})
++	}
++}
++
++// TestGetDPUMode_UnsupportedDMSModeNotFallenBack verifies an answer dms-cli did give but this
++// build does not understand stays a rejection; only a reader that failed falls back.
++func TestGetDPUMode_UnsupportedDMSModeNotFallenBack(t *testing.T) {
++	runBash, cmds := runBashScript(
++		bashResult{stdout: dmsModeFixture("zero-trust")},
++		bashResult{stdout: mlxconfigFixture("ENABLED(0)", "ENABLED(0)", "ENABLED(0)")},
++	)
++
++	mode, err := getDPUMode(testPCIAddress, runBash)
++	require.Error(t, err)
++	assert.Empty(t, mode)
++	assert.Contains(t, err.Error(), "unsupported DPU mode")
++	assert.Contains(t, err.Error(), "zero-trust")
++	assert.Len(t, *cmds, 1)
++}
++
++// TestGetDPUMode_BothReadersFailingKeepsBothCauses verifies the joined error carries each cause.
++func TestGetDPUMode_BothReadersFailingKeepsBothCauses(t *testing.T) {
++	dmsCause := errors.New("dmspe target resolver failed")
++	mlxCause := errors.New("mlxconfig: command not found")
++	runBash, _ := runBashScript(
++		bashResult{err: dmsCause},
++		bashResult{err: mlxCause},
++	)
++
++	mode, err := getDPUMode(testPCIAddress, runBash)
++	require.Error(t, err)
++	assert.Empty(t, mode)
++	assert.ErrorIs(t, err, dmsCause)
++	assert.ErrorIs(t, err, mlxCause)
++}

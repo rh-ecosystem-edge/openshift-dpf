@@ -1,0 +1,222 @@
+diff --git a/.gitignore b/.gitignore
+index e0f90c980..185bf787c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -60,3 +60,7 @@ deploy/charts/dpf-operator/dev/helmfiles/**
+ 
+ # build is the output directory for build artifacts, e.g. our defaults.yaml
+ build/
++
++# Exact external JSON-fix executable inputs; provenance sidecars remain tracked.
++/hostdriver-jsonfix/doca-installer
++/hostdriver-jsonfix/dpu-deployment-tool
+diff --git a/Dockerfile.hostdriver b/Dockerfile.hostdriver
+index ec05d6b7b..84bddaf58 100644
+--- a/Dockerfile.hostdriver
++++ b/Dockerfile.hostdriver
+@@ -144,6 +144,24 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+     apt-get upgrade -y -qq && \
+     apt-get install -y -qq --no-install-recommends ${PACKAGES}
+ 
++# Experimental amd64-only JSON pass-through installer; preserve the package executable.
++# The exact external inputs and provenance are documented in hostdriver-jsonfix/README.md.
++RUN test "${TARGETARCH}" = "amd64" && \
++    cp -p /usr/bin/doca-installer /usr/bin/doca-installer.before-jsonfix
++COPY --chmod=0755 hostdriver-jsonfix/doca-installer /usr/bin/doca-installer
++COPY --chmod=0755 hostdriver-jsonfix/dpu-deployment-tool /usr/share/doca-installer/dpu-deployment-tool
++COPY hostdriver-jsonfix/README.txt hostdriver-jsonfix/SHA256SUMS hostdriver-jsonfix/build-provenance.json hostdriver-jsonfix/python-dependencies.txt hostdriver-jsonfix/HELPER_PROVENANCE.json hostdriver-jsonfix/README.md /usr/local/share/doca-installer-jsonfix/
++RUN echo '16200f28d105b0409be59fb6d2ad91718bbf2380ee919abaac817f290144ef4d  /usr/bin/doca-installer' | sha256sum --check --strict && \
++    echo 'bbb3d184b647cf619551dd2056bc39ba71d1c10c916c51c889d754f7c74da56d  /usr/share/doca-installer/dpu-deployment-tool' | sha256sum --check --strict && \
++    bash -n /usr/share/doca-installer/dpu-deployment-tool
++LABEL io.dpf.doca-installer.json-pass-through="true" \
++      io.dpf.doca-installer.version="2.2.3" \
++      io.dpf.doca-installer.source-revision="50d51038d618c3b54f7cb366d7cb9b03b14ece45" \
++      io.dpf.doca-installer.binary-sha256="16200f28d105b0409be59fb6d2ad91718bbf2380ee919abaac817f290144ef4d" \
++      io.dpf.doca-installer.deployment-helper-sha256="bbb3d184b647cf619551dd2056bc39ba71d1c10c916c51c889d754f7c74da56d" \
++      io.dpf.doca-installer.deployment-helper-origin="user-provided-script" \
++      io.dpf.doca-installer.test-only="true"
++
+ RUN mkdir -p /bfb-folder
+ 
+ # Remove the /usr/sbin/reboot file first, since on some systems it is a symlink to /usr/bin/systemctl.
+diff --git a/hostdriver-jsonfix/HELPER_PROVENANCE.json b/hostdriver-jsonfix/HELPER_PROVENANCE.json
+new file mode 100644
+index 000000000..6ac68fec0
+--- /dev/null
++++ b/hostdriver-jsonfix/HELPER_PROVENANCE.json
+@@ -0,0 +1,11 @@
++{
++  "origin": "User-pasted script from this conversation; only trailing newlines normalized to one final newline",
++  "install_path": "/usr/share/doca-installer/dpu-deployment-tool",
++  "mode": "0755",
++  "bytes": 36173,
++  "sha256": "bbb3d184b647cf619551dd2056bc39ba71d1c10c916c51c889d754f7c74da56d",
++  "base_manifest": "sha256:0be0733e9d206c96810017778ea5431db7c7e5ff88ea0ec7d8e154a63564ff8f",
++  "installer_version": "2.2.3",
++  "installer_source_revision": "50d51038d618c3b54f7cb366d7cb9b03b14ece45",
++  "platform": "linux/amd64"
++}
+diff --git a/hostdriver-jsonfix/README.md b/hostdriver-jsonfix/README.md
+new file mode 100644
+index 000000000..2afee8d5f
+--- /dev/null
++++ b/hostdriver-jsonfix/README.md
+@@ -0,0 +1,48 @@
++# Experimental hostdriver JSON installer overlay for the full DPF release
++
++DPF baseline: NVIDIA/doca-platform public-main
++`d83dfab90dddcb38adf83595264828fc3d7a6bbf` (November 16, 2026).
++Release tag: `v26.11.0-main.d83dfab.jsonfix.3`.
++
++The stock release consists of seven runtime images and three Helm charts.
++Hostdriver is linux/amd64 only because the preserved installer is amd64.
++System, storage-system, storage-host, bfb-registry and keepalived are
++amd64+arm64; cni-installer is arm64. Optional VPC/private builds, test-helper
++images and external HCP/OVN/HBN images are not part of this DPF release set.
++All generated first-party defaults select this release tag and personal Quay
++namespace. The upstream hostname VIP fix is already present and unpatched.
++
++This release carries exactly one Go-source change, in hostagent:
++`internal/provisioning/hostagent/util/dpu_mode.go` keeps
++`dms-cli --target pci/<BDF> --json /nvidia/mode/operating-mode` as the primary
++DPU-mode reader and falls back to
++`/usr/bin/mlxconfig -d <BDF> -e q INTERNAL_CPU_OFFLOAD_ENGINE` (Current column)
++when dms-cli cannot read a mode. An answer outside `dpu`/`nic` is still
++rejected without falling back, and both failures are reported when both readers
++fail. `SetDPUMode` is unchanged. The fallback was validated on a BlueField-3
++node running DOCA 3.5.0, where dms-cli's dmspe resolver cannot resolve the PCI
++target.
++
++Only hostdriver receives the JSON workaround. Hostagent and ARM64 DPUagent
++are built from this checkout, with proprietary DMS/runtime from the upstream
++base. Preserve the original package installer at
++`/usr/bin/doca-installer.before-jsonfix`, then overlay these exact saved inputs,
++installed mode 0755 and checked during the build:
++
++- doca-installer 2.2.3, installer source
++  `50d51038d618c3b54f7cb366d7cb9b03b14ece45`, SHA256
++  `16200f28d105b0409be59fb6d2ad91718bbf2380ee919abaac817f290144ef4d`.
++- Saved deployment helper, SHA256
++  `bbb3d184b647cf619551dd2056bc39ba71d1c10c916c51c889d754f7c74da56d`.
++
++The executable inputs are deliberately Git-ignored. Historical sidecars are
++retained verbatim and describe the saved installer/helper, not a newly rebuilt
++installer or rerun historical tests. The package version may differ from the
++active executable version. Deferred repacking requires bfb-tool; if absent,
++that path remains unsupported.
++
++This is a custom development release, not an official NVIDIA release or a
++hardware-validated stack. Local build/verification does not publish or deploy.
++The OCI revision identifies the upstream baseline plus an explicitly recorded
++local Dockerfile/provenance and generated release-defaults overlay. Exact patch,
++inputs, build materials and validation results are retained in build artifacts.
+diff --git a/hostdriver-jsonfix/README.txt b/hostdriver-jsonfix/README.txt
+new file mode 100644
+index 000000000..f205794c2
+--- /dev/null
++++ b/hostdriver-jsonfix/README.txt
+@@ -0,0 +1,52 @@
++DOCA Installer JSON pass-through test build
++
++Target: Linux x86-64 / amd64. Do not use this executable on an Arm host.
++Source version: 2.2.3
++Source commit: 50d51038d618c3b54f7cb366d7cb9b03b14ece45
++Merge request: https://gitlab-master.nvidia.com/doca-integration/doca-installer/-/merge_requests/211
++
++This build detects valid JSON in .cfg files and preserves the original bytes.
++The existing command line is unchanged. It does not add --config-file-raw.
++
++This is a test executable, not a complete DOCA package or a DMS container image.
++Use it inside an existing DMS test container with doca-installer and its
++/usr/share/doca-installer helpers, rshim and MFT already installed. It is built
++from version 2.2.3; record the currently installed version before replacing it.
++
++Extract this archive and run these commands as root INSIDE the DMS test
++container, with no installation currently running:
++
++  uname -m
++  sha256sum -c SHA256SUMS
++  /usr/bin/doca-installer --version
++  cp -pn /usr/bin/doca-installer /usr/bin/doca-installer.before-jsonfix
++  install -m 0755 ./doca-installer /usr/bin/doca-installer
++  /usr/bin/doca-installer --version
++
++The target architecture must be x86_64. The version remains 2.2.3; use the
++checksum in this archive to identify the patched executable.
++
++Retry the existing DPF provisioning workflow without changing its commands.
++For a standalone test, the usual command remains:
++
++  doca-installer -b image.bfb -r rshim0 -c ignition.cfg
++
++After configuration generation, verify the output for the selected device:
++
++  cmp ignition.cfg /tmp/rshim0-bf.cfg
++  python3 -m json.tool /tmp/rshim0-bf.cfg >/dev/null
++
++For a DPF retry, compare its actual /tmp/dms/<DPU-ID>.cfg input instead of
++ignition.cfg. Both checks should exit successfully.
++
++Rollback inside the test container:
++
++  cp -p /usr/bin/doca-installer.before-jsonfix /usr/bin/doca-installer
++
++Validation and limits:
++- 76 CLI and configuration tests passed in the Linux build container.
++- Version/help smoke tests are performed on the compiled executable.
++- The compiled executable starts successfully in a clean Ubuntu 24.04 container.
++- No DPU hardware installation or end-to-end DPF test was performed.
++- The deployed DMS invocation still needs confirmation. This executable fixes
++  the Python config processor if that path is used.
+diff --git a/hostdriver-jsonfix/SHA256SUMS b/hostdriver-jsonfix/SHA256SUMS
+new file mode 100644
+index 000000000..31c87b370
+--- /dev/null
++++ b/hostdriver-jsonfix/SHA256SUMS
+@@ -0,0 +1 @@
++16200f28d105b0409be59fb6d2ad91718bbf2380ee919abaac817f290144ef4d  doca-installer
+diff --git a/hostdriver-jsonfix/build-provenance.json b/hostdriver-jsonfix/build-provenance.json
+new file mode 100644
+index 000000000..9afad38e6
+--- /dev/null
++++ b/hostdriver-jsonfix/build-provenance.json
+@@ -0,0 +1,16 @@
++{
++  "version": "2.2.3",
++  "source_commit": "50d51038d618c3b54f7cb366d7cb9b03b14ece45",
++  "merge_request": "https://gitlab-master.nvidia.com/doca-integration/doca-installer/-/merge_requests/211",
++  "platform": "linux/amd64",
++  "base_image": "artifactory.nvidia.com/sw-nbu-int-docker-local/almalinux:8.10-python3.11-static@sha256:017726de7c7e612434e37cfb1be60541c156a60f7554a15e47a7febba02171b6",
++  "compiler": "Nuitka 2.7.12",
++  "binary_sha256": "16200f28d105b0409be59fb6d2ad91718bbf2380ee919abaac817f290144ef4d",
++  "validation": [
++    "76 targeted Linux tests passed",
++    "compiled --version passed",
++    "compiled --help passed",
++    "clean Ubuntu 24.04 compiled --version passed"
++  ],
++  "hardware_tested": false
++}
+diff --git a/hostdriver-jsonfix/python-dependencies.txt b/hostdriver-jsonfix/python-dependencies.txt
+new file mode 100644
+index 000000000..baf56cfc4
+--- /dev/null
++++ b/hostdriver-jsonfix/python-dependencies.txt
+@@ -0,0 +1,17 @@
++certifi==2026.10.23
++charset-normalizer==2.1.1
++idna==3.20
++iniconfig==2.3.1
++Nuitka==2.7.12
++ordered-set==4.1.0
++packaging==26.3
++pluggy==1.7.0
++psutil==7.2.2
++Pygments==2.21.0
++pytest==9.2.0
++PyYAML==6.0.3
++requests==2.34.2
++tabulate==0.10.0
++tqdm==4.70.1
++urllib3==2.8.0
++zstandard==0.25.0

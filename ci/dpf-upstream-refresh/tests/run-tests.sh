@@ -145,6 +145,117 @@ test_state_write_atomic() {
     return 0
 }
 
+# --- Task 2: prepare / seed-inputs -----------------------------------------
+
+seed_clone() { # prints a fresh shared clone path
+    local src="$HOME/work/go/src/github.com/doca-platform"
+    [ -d "$src/.git" ] || return 1
+    local out="$TMP/repo-$RANDOM-$RANDOM"
+    git clone --shared --no-checkout "$src" "$out" >/dev/null 2>"$TMP/repo-clone.err" || {
+        cat "$TMP/repo-clone.err" >&2
+        return 1
+    }
+    git -C "$out" remote add upstream "$src" >/dev/null 2>&1 || git -C "$out" remote set-url upstream "$src"
+    git -C "$out" fetch -q upstream public-main || { fail "fetch public-main"; return 1; }
+    printf '%s\n' "$out"
+}
+
+seed_inputs() { # dir
+    mkdir -p "$1"
+    printf 'doca-installer-bytes\n' >"$1/doca-installer"
+    printf 'deployment-tool-bytes\n' >"$1/dpu-deployment-tool"
+}
+
+input_hashes() { # dir -> exports H1 H2
+    H1=$(shasum -a 256 "$1/doca-installer" | awk '{print $1}')
+    H2=$(shasum -a 256 "$1/dpu-deployment-tool" | awk '{print $1}')
+}
+
+prepare_env() { # repo tmp
+    printf 'DPF_SOURCE_REPO=%s DPF_WORKTREES_ROOT=%s DPF_ARTIFACTS_ROOT=%s DPF_STATE_FILE=%s DPF_INPUTS_DIR=%s DPF_DOCA_INSTALLER_SHA256=%s DPF_DEPLOYMENT_TOOL_SHA256=%s' \
+        "$1" "$2/wt" "$2/art" "$2/state.json" "$2/inputs" "$H1" "$H2"
+}
+
+test_seed_inputs_hashes() {
+    local t="$TMP/seed-in" out="$TMP/inputs"
+    seed_inputs "$t"
+    input_hashes "$t"
+    if ! DPF_INPUTS_DIR="$out" DPF_DOCA_INSTALLER_SHA256="$H1" DPF_DEPLOYMENT_TOOL_SHA256="$H2" \
+        bash "$ROOT/refresh.sh" seed-inputs --from "$t" >/dev/null 2>&1; then
+        fail "seed-inputs rc"
+        return 1
+    fi
+    assert_eq 2 "$(wc -l <"$out/SHA256SUMS" | tr -d ' ')" "SHA256SUMS lines" || return 1
+    if DPF_INPUTS_DIR="$out" DPF_DOCA_INSTALLER_SHA256=deadbeef DPF_DEPLOYMENT_TOOL_SHA256="$H2" \
+        bash "$ROOT/refresh.sh" seed-inputs --from "$t" >/dev/null 2>&1; then
+        fail "wrong hash should fail"
+        return 1
+    fi
+    return 0
+}
+
+test_prepare_applies_cleanly() {
+    local repo t run wt
+    repo=$(seed_clone) || { echo "SKIP prepare: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/prep-ok"
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    # shellcheck disable=SC2046
+    if ! run=$(env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha d83dfab90 2>"$t/err"); then
+        fail "prepare rc: $(tail -2 "$t/err")"
+        return 1
+    fi
+    [ -f "$run/run.json" ] || { fail "no run.json"; return 1; }
+    wt=$(jq -r .worktree "$run/run.json")
+    grep -q 'doca-installer.before-jsonfix' "$wt/Dockerfile.hostdriver" || { fail "Dockerfile overlay missing"; return 1; }
+    grep -q 'mlxconfig' "$wt/internal/provisioning/hostagent/util/dpu_mode.go" || { fail "fallback missing"; return 1; }
+    assert_eq "$H1" "$(shasum -a 256 "$wt/hostdriver-jsonfix/doca-installer" | awk '{print $1}')" "installer copied" || return 1
+    git -C "$wt" log -1 --format=%s | grep -q 'jsonfix workarounds' || { fail "workaround commit missing"; return 1; }
+}
+
+test_prepare_conflict_rc() {
+    local repo t run rc
+    repo=$(seed_clone) || { echo "SKIP prepare: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/prep-conflict"
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    git -C "$repo" checkout -q -B public-main d83dfab90 2>/dev/null || { fail "checkout"; return 1; }
+    printf 'echo changed\n' >"$repo/Dockerfile.hostdriver"
+    git -C "$repo" -c user.email=t@t -c user.name=t commit -qam "changed" || { fail "commit"; return 1; }
+    local sha
+    sha=$(git -C "$repo" rev-parse HEAD)
+    # shellcheck disable=SC2046
+    env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha "$sha" >/dev/null 2>&1
+    rc=$?
+    assert_rc 2 "$rc" "conflict rc" || return 1
+    run=$(ls -d "$t"/art/dpf-daily-* 2>/dev/null | head -1)
+    assert_eq needs-adaptation "$(jq -r .result "$run/run.json")" "conflict result" || return 1
+}
+
+test_prepare_pins_sha() {
+    local repo t run wt sha0
+    repo=$(seed_clone) || { echo "SKIP prepare: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/prep-pin"
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    sha0=$(git -C "$repo" rev-parse d83dfab90)
+    git -C "$repo" checkout -q -B public-main "$sha0" 2>/dev/null || { fail "checkout"; return 1; }
+    printf 'advance\n' >"$repo/ADVANCE"
+    git -C "$repo" add ADVANCE
+    git -C "$repo" -c user.email=t@t -c user.name=t commit -qm "advance" || { fail "commit"; return 1; }
+    # shellcheck disable=SC2046
+    if ! run=$(env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha "$sha0" 2>/dev/null); then
+        fail "prepare rc"
+        return 1
+    fi
+    wt=$(jq -r .worktree "$run/run.json")
+    assert_eq "$sha0" "$(git -C "$wt" rev-parse HEAD^)" "worktree based on requested sha" || return 1
+    assert_eq "$sha0" "$(jq -r .sha "$run/run.json")" "run.json sha" || return 1
+}
+
 run_test test_train_prefix
 run_test test_train_prefix_none
 run_test test_compute_tag
@@ -153,6 +264,10 @@ run_test test_should_skip
 run_test test_patch_hash_order_independent
 run_test test_help
 run_test test_state_write_atomic
+run_test test_seed_inputs_hashes
+run_test test_prepare_applies_cleanly
+run_test test_prepare_conflict_rc
+run_test test_prepare_pins_sha
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]
