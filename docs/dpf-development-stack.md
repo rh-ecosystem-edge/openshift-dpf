@@ -1,10 +1,16 @@
-# DPF 26.11 development stack
+# DPF development stack
 
-This branch selects a source-built DPF release, `v26.11.0-main.d83dfab.jsonfix.3`,
-which adds one hostagent change on top of the release merged in #509: when
-`dms-cli` cannot read a DPU's operating mode, hostagent reads the same NVConfig
-parameter through `mlxconfig`. It is a **BlueField-3 development stack**, not an
-official NVIDIA release or a production-ready default update.
+This branch selects a source-built DPF release from a `doca-platform`
+`public-main` snapshot, currently `v26.11.0-main.d83dfab.jsonfix.3`, which adds
+one hostagent change on top of the release merged in #509: when `dms-cli` cannot
+read a DPU's operating mode, hostagent reads the same NVConfig parameter through
+`mlxconfig`. It is a **BlueField-3 development stack**, not an official NVIDIA
+release or a production-ready default update.
+
+NVIDIA renamed its release train to semver (`921a62a28`, "26.10.0 becomes
+30.0.0"); the current baseline is tagged `v30.1.0-latest-stable` upstream. The
+daily `dpf-upstream-refresh` job keeps the pin and the generated inventory below
+current; a human edits this page's prose.
 
 ## Selected DPF release
 
@@ -60,6 +66,7 @@ registry tags were overwritten.
 
 ## Published runtime inventory
 
+<!-- BEGIN dpf-refresh:generated -->
 All repositories below have prefix `quay.io/itsoiref/` and tag
 `v26.11.0-main.d83dfab.jsonfix.3`. Digests are immutable audit references; the
 effective defaults use the versioned tags.
@@ -102,6 +109,8 @@ Charts use OCI prefix `oci://quay.io/itsoiref/` and version
 
 This is the standard runtime release set (`BUILD_VPC=false`). VPC/private
 artifacts, test-helpers, HCP, OVN and HBN images were not rebuilt.
+
+<!-- END dpf-refresh:generated -->
 
 ### Hostdriver installer overlay
 

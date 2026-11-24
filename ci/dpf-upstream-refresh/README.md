@@ -28,5 +28,14 @@ ci/dpf-upstream-refresh/refresh.sh run            # full run incl. publish and P
 
 ## Scheduled task
 
-The T3 scheduled task is created paused and enabled after the first supervised
-run (see the plan, Tasks 11–12). Its id is recorded here once created.
+The T3 scheduled task fires daily at 10:00 local, starts paused, and is enabled
+after the first supervised run (plan Tasks 11–12). It reads
+`.agents/skills/dpf-upstream-refresh/SKILL.md` from a worktree pinned to
+`upstream/main`, so the workflow does not depend on the checked-out branch.
+
+## Failure handling
+
+Exit codes: 0 success/skip/busy, 1 preflight, 2 patch conflict, 3 release-prep,
+4 build, 5 verify, 6 publish, 7 PR, 8 unexpected PR paths. A failed run keeps
+its worktree and logs; the next run retries the same upstream SHA and reuses
+verified archives.
