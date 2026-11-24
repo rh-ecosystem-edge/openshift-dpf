@@ -202,7 +202,7 @@ test_prepare_applies_cleanly() {
     seed_inputs "$t/inputs"
     input_hashes "$t/inputs"
     # shellcheck disable=SC2046
-    if ! run=$(env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha d83dfab90 2>"$t/err"); then
+    if ! run=$(env DPF_SKIP_RELEASE_PREP=true $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha d83dfab90 2>"$t/err"); then
         fail "prepare rc: $(tail -2 "$t/err")"
         return 1
     fi
@@ -227,7 +227,7 @@ test_prepare_conflict_rc() {
     local sha
     sha=$(git -C "$repo" rev-parse HEAD)
     # shellcheck disable=SC2046
-    env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha "$sha" >/dev/null 2>&1
+    env DPF_SKIP_RELEASE_PREP=true $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha "$sha" >/dev/null 2>&1
     rc=$?
     assert_rc 2 "$rc" "conflict rc" || return 1
     run=$(ls -d "$t"/art/dpf-daily-* 2>/dev/null | head -1)
@@ -247,13 +247,72 @@ test_prepare_pins_sha() {
     git -C "$repo" add ADVANCE
     git -C "$repo" -c user.email=t@t -c user.name=t commit -qm "advance" || { fail "commit"; return 1; }
     # shellcheck disable=SC2046
-    if ! run=$(env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha "$sha0" 2>/dev/null); then
+    if ! run=$(env DPF_SKIP_RELEASE_PREP=true $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha "$sha0" 2>/dev/null); then
         fail "prepare rc"
         return 1
     fi
     wt=$(jq -r .worktree "$run/run.json")
     assert_eq "$sha0" "$(git -C "$wt" rev-parse HEAD^)" "worktree based on requested sha" || return 1
     assert_eq "$sha0" "$(jq -r .sha "$run/run.json")" "run.json sha" || return 1
+}
+
+# --- Task 3: release prep --------------------------------------------------
+
+prepare_with_fake_make() { # repo tmp [extra_file]
+    local repo=$1 t=$2 extra=${3:-} run rc
+    # shellcheck disable=SC2046
+    run=$(PATH="$ROOT/tests/fake-bin:$PATH" FAKE_MAKE_EXTRA="$extra" \
+        env $(prepare_env "$repo" "$t") bash "$ROOT/refresh.sh" prepare --sha d83dfab90 2>"$t/err")
+    rc=$?
+    printf '%s\n' "$run"
+    return "$rc"
+}
+
+test_release_prep_allowlist() {
+    local repo t run wt tag old_tag
+    repo=$(seed_clone) || { echo "SKIP release-prep: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/rel-ok"
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    run=$(prepare_with_fake_make "$repo" "$t")
+    [ -n "$run" ] || { fail "prepare rc: $(tail -2 "$t/err")"; return 1; }
+    wt=$(jq -r .worktree "$run/run.json")
+    tag=$(jq -r .tag "$run/run.json")
+    old_tag=v26.11.0-main.d83dfab.jsonfix.3
+    grep -q "$tag" "$wt/internal/release/manifests/defaults.yaml" || { fail "defaults not tagged"; return 1; }
+    grep -q "$tag" "$wt/hostdriver-jsonfix/README.md" || { fail "README not retagged"; return 1; }
+    if grep -q "$old_tag" "$wt/hostdriver-jsonfix/README.md"; then
+        fail "old tag still in README"
+        return 1
+    fi
+    assert_eq "$(git -C "$wt" rev-parse HEAD)" "$(jq -r .source_commit "$run/run.json")" "source_commit recorded" || return 1
+    local changed
+    changed=$(git -C "$wt" diff --name-only HEAD^)
+    case "$changed" in
+        *unexpected*) fail "unexpected file committed"; return 1 ;;
+    esac
+    assert_eq 2 "$(printf '%s\n' "$changed" | wc -l | tr -d ' ')" "two allowlisted files changed" || return 1
+    git -C "$wt" log -1 --format=%s | grep -q "^build: prepare $tag from public-main" || { fail "release-prep commit message"; return 1; }
+}
+
+test_release_prep_rejects_extra_files() {
+    local repo t run rc
+    repo=$(seed_clone) || { echo "SKIP release-prep: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/rel-bad"
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    set +e
+    run=$(prepare_with_fake_make "$repo" "$t" "unexpected.txt")
+    rc=$?
+    set -e
+    assert_rc 3 "$rc" "extra file rc" || return 1
+    local dir wt
+    dir=$(ls -d "$t"/art/dpf-daily-* 2>/dev/null | head -1)
+    assert_eq failed "$(jq -r .result "$dir/run.json")" "extra file result" || return 1
+    wt=$(jq -r .worktree "$dir/run.json")
+    git -C "$wt" log -1 --format=%s | grep -q 'apply jsonfix workarounds' || { fail "release-prep committed on failure"; return 1; }
 }
 
 run_test test_train_prefix
@@ -268,6 +327,8 @@ run_test test_seed_inputs_hashes
 run_test test_prepare_applies_cleanly
 run_test test_prepare_conflict_rc
 run_test test_prepare_pins_sha
+run_test test_release_prep_allowlist
+run_test test_release_prep_rejects_extra_files
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]

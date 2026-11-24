@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Test double for make. Handles the release-prep `generate` call.
+set -u
+tag=""
+for a in "$@"; do
+    case "$a" in
+        TAG=*) tag=${a#TAG=} ;;
+    esac
+done
+mkdir -p internal/release/manifests
+printf '## Images built as part of the DPF release.\ndpfSystemImage: quay.io/itsoiref/dpf-system:%s\n' "$tag" \
+    >internal/release/manifests/defaults.yaml
+if [ -n "${FAKE_MAKE_EXTRA:-}" ]; then
+    printf 'unexpected\n' >"$FAKE_MAKE_EXTRA"
+fi

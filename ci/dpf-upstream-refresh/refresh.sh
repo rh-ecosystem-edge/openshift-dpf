@@ -37,18 +37,92 @@ cmd() {
     fi
 }
 
-dpf_write_run_json() { # run_dir sha sha12 tag prefix n patch_hash worktree result stage
+dpf_write_run_json() { # run_dir sha sha12 tag prefix n patch_hash worktree result stage [source_commit]
     local json
     json=$(jq -n \
         --arg sha "$2" --arg sha12 "$3" --arg tag "$4" --arg prefix "$5" \
         --argjson n "$6" --arg patch "$7" --arg run_dir "$1" --arg worktree "$8" \
-        --arg result "$9" --arg stage "${10}" \
+        --arg result "$9" --arg stage "${10}" --arg source "${11:-}" \
         '{sha:$sha, sha12:$sha12, tag:$tag, prefix:$prefix, n:$n,
           patch_sha256:$patch, run_dir:$run_dir, worktree:$worktree,
-          result:$result, stage:$stage,
+          result:$result, stage:$stage, source_commit:$source,
           stages_done:(if $result == "ok" then [$stage] else [] end),
           images:[], charts:[]}')
     dpf_state_write "$1/run.json" "$json"
+}
+
+dpf_release_candidates() { # worktree
+    local wt=$1
+    printf '%s\n' \
+        internal/release/manifests/defaults.yaml \
+        dpuservices/storage/chart/values.yaml \
+        dpuservices/storage/chart/README.md \
+        hostdriver-jsonfix/README.md
+    if [ -d "$wt/deploy/charts" ]; then
+        ( cd "$wt" && find deploy/charts -type f \( -name values.yaml -o -name README.md \) )
+    fi
+}
+
+dpf_release_allowed() { # relative path
+    case "$1" in
+        internal/release/manifests/defaults.yaml | \
+            dpuservices/storage/chart/values.yaml | \
+            dpuservices/storage/chart/README.md | \
+            hostdriver-jsonfix/README.md) return 0 ;;
+        deploy/charts/*/values.yaml | deploy/charts/*/README.md) return 0 ;;
+    esac
+    return 1
+}
+
+dpf_release_prep() { # worktree run_dir tag sha12
+    local wt=$1 run_dir=$2 tag=$3 sha12=$4 old_tag rel changed bad=0
+    if ! ( cd "$wt" && make -j1 \
+        REGISTRY="$DPF_REGISTRY" UPSTREAM_REGISTRY="$DPF_REGISTRY" \
+        HELM_REGISTRY="$DPF_HELM_REGISTRY" UPSTREAM_HELM_REGISTRY="$DPF_HELM_REGISTRY" \
+        TAG="$tag" generate ) >"$run_dir/generate.log" 2>&1; then
+        dpf_log ERROR "release-prep: make generate failed; see $run_dir/generate.log"
+        return 3
+    fi
+    old_tag=$(
+        cd "$wt" || exit 1
+        for rel in $(dpf_release_candidates "$wt"); do
+            [ -f "$rel" ] || continue
+            grep -hoE 'v[0-9]+\.[0-9]+\.[0-9]+-main\.[0-9a-f]{7,12}\.jsonfix\.[0-9]+' "$rel" || true
+        done | grep -v "^${tag}$" | sort | uniq -c | sort -rn | awk 'NR==1 { print $2 }'
+    )
+    if [ -n "$old_tag" ] && [ "$old_tag" != "$tag" ]; then
+        (
+            cd "$wt" || exit 1
+            for rel in $(dpf_release_candidates "$wt"); do
+                [ -f "$rel" ] || continue
+                perl -pi -e "s/\Q$old_tag\E/$tag/g" "$rel"
+            done
+        )
+    fi
+    changed=$(
+        {
+            git -C "$wt" diff --name-only HEAD
+            git -C "$wt" ls-files --others --exclude-standard
+        } | sort -u
+    )
+    for rel in $changed; do
+        if ! dpf_release_allowed "$rel"; then
+            bad=1
+            dpf_log ERROR "release-prep: unexpected change: $rel"
+        fi
+    done
+    if [ "$bad" = 1 ]; then
+        git -C "$wt" checkout -- . 2>/dev/null || true
+        git -C "$wt" clean -fdq
+        return 3
+    fi
+    git -C "$wt" add -A
+    if ! git -C "$wt" -c commit.gpgsign=false commit -q --no-gpg-sign \
+        -m "build: prepare $tag from public-main $sha12"; then
+        dpf_log ERROR "release-prep: nothing to commit or commit failed"
+        return 3
+    fi
+    return 0
 }
 
 cmd_seed_inputs() {
@@ -156,8 +230,17 @@ cmd_prepare() {
         -m "build: apply jsonfix workarounds to public-main $sha12" ||
         dpf_die "prepare: cannot commit the workaround changes"
 
+    if [ "${DPF_SKIP_RELEASE_PREP:-false}" != true ]; then
+        if ! dpf_release_prep "$worktree" "$run_dir" "$tag" "$sha12"; then
+            dpf_write_run_json "$run_dir" "$sha" "$sha12" "$tag" "$prefix" "$n" "$patch_hash" \
+                "$worktree" failed release-prep
+            dpf_log ERROR "prepare: release preparation failed"
+            exit 3
+        fi
+    fi
+
     dpf_write_run_json "$run_dir" "$sha" "$sha12" "$tag" "$prefix" "$n" "$patch_hash" \
-        "$worktree" ok prepare
+        "$worktree" ok prepare "$(git -C "$worktree" rev-parse HEAD)"
     printf '%s\n' "$run_dir"
 }
 
