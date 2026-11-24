@@ -1,11 +1,11 @@
 # DPF development stack
 
 This branch selects a source-built DPF release from a `doca-platform`
-`public-main` snapshot, currently `v26.11.0-main.d83dfab.jsonfix.3`, which adds
-one hostagent change on top of the release merged in #509: when `dms-cli` cannot
-read a DPU's operating mode, hostagent reads the same NVConfig parameter through
-`mlxconfig`. It is a **BlueField-3 development stack**, not an official NVIDIA
-release or a production-ready default update.
+`public-main` snapshot; the pinned tag is the `DPF_VERSION` value in
+`ci/env.defaults`. It adds one hostagent change on top of the release merged in
+#509: when `dms-cli` cannot read a DPU's operating mode, hostagent reads the
+same NVConfig parameter through `mlxconfig`. It is a **BlueField-3 development
+stack**, not an official NVIDIA release or a production-ready default update.
 
 NVIDIA renamed its release train to semver (`921a62a28`, "26.10.0 becomes
 30.0.0"); the current baseline is tagged `v30.1.0-latest-stable` upstream. The
