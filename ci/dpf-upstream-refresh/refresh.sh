@@ -307,9 +307,205 @@ cmd_build() {
     done
     dpf_state_write "$run_dir/local-chart-inventory.json" "$charts"
 
-    jq --argjson images "$images" --argjson charts "$charts" \
-        '.images = $images | .charts = $charts | .result = "ok" | .stage = "build"
+    jq --argjson images "$images" --argjson charts "$charts" --arg b "$build_image" \
+        '.images = $images | .charts = $charts | .build_image = $b | .result = "ok" | .stage = "build"
          | .stages_done = ((.stages_done // []) + ["build"] | unique)' \
+        "$run_dir/run.json" >"$run_dir/run.json.tmp" && mv "$run_dir/run.json.tmp" "$run_dir/run.json"
+}
+
+dpf_remote_missing() { # stderr_file
+    grep -qiE 'manifest unknown|not found|does not exist' "$1"
+}
+
+cmd_publish() {
+    local run_dir=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --run-dir) run_dir=${2:-}; shift 2 ;;
+            *) dpf_die "publish: unknown flag $1" ;;
+        esac
+    done
+    [ -n "$run_dir" ] || run_dir=$(dpf_latest_run_dir) || dpf_die "publish: no run directory"
+    dpf_require_cmd skopeo helm jq shasum
+    local tag prefix
+    tag=$(jq -r .tag "$run_dir/run.json")
+    prefix=$(jq -r .prefix "$run_dir/run.json")
+    local images_file="$run_dir/local-image-inventory.json"
+    local charts_file="$run_dir/local-chart-inventory.json"
+    [ -s "$images_file" ] || dpf_die "publish: no image inventory"
+    [ -s "$charts_file" ] || printf '[]\n' >"$charts_file"
+
+    local line ref digest archive raw actual name version sha
+    jq -c '.[]' "$images_file" >"$run_dir/.publish-images.ndjson"
+    while IFS= read -r line; do
+        ref=$(printf '%s' "$line" | jq -r .ref)
+        digest=$(printf '%s' "$line" | jq -r '.digest // ""')
+        if raw=$(skopeo inspect --raw "docker://$ref" 2>"$run_dir/.inspect.err"); then
+            actual="sha256:$(printf '%s' "$raw" | shasum -a 256 | awk '{print $1}')"
+            if [ -n "$digest" ] && [ "$actual" != "$digest" ]; then
+                printf 'CONFLICT %s\n' "$ref"
+                dpf_fail_run "$run_dir" publish
+                exit 6
+            fi
+        elif ! dpf_remote_missing "$run_dir/.inspect.err"; then
+            dpf_fail_run "$run_dir" publish
+            dpf_log ERROR "publish: cannot inspect $ref: $(cat "$run_dir/.inspect.err")"
+            exit 6
+        fi
+    done <"$run_dir/.publish-images.ndjson"
+
+    jq -c '.[]' "$charts_file" >"$run_dir/.publish-charts.ndjson"
+    while IFS= read -r line; do
+        name=$(printf '%s' "$line" | jq -r .name)
+        version=$(printf '%s' "$line" | jq -r .version)
+        sha=$(printf '%s' "$line" | jq -r .archive_sha256)
+        ref="$DPF_REGISTRY/$name:$version"
+        if raw=$(skopeo inspect --raw "docker://$ref" 2>"$run_dir/.inspect.err"); then
+            if ! printf '%s' "$raw" | jq -r '.layers[]?.digest // empty' | grep -q "^sha256:$sha$"; then
+                printf 'CONFLICT %s\n' "$ref"
+                dpf_fail_run "$run_dir" publish
+                exit 6
+            fi
+        elif ! dpf_remote_missing "$run_dir/.inspect.err"; then
+            dpf_fail_run "$run_dir" publish
+            dpf_log ERROR "publish: cannot inspect $ref: $(cat "$run_dir/.inspect.err")"
+            exit 6
+        fi
+    done <"$run_dir/.publish-charts.ndjson"
+
+    while IFS= read -r line; do
+        ref=$(printf '%s' "$line" | jq -r .ref)
+        archive="$run_dir/images/$(printf '%s' "$line" | jq -r .target).oci.tar"
+        digest=$(printf '%s' "$line" | jq -r '.digest // ""')
+        name=$(printf '%s' "$line" | jq -r .name)
+        if skopeo inspect --raw "docker://$ref" >/dev/null 2>&1; then
+            dpf_log INFO "publish: $ref already present with the expected digest"
+        else
+            if ! skopeo copy --all --preserve-digests "oci-archive:$archive" "docker://$ref" \
+                >"$run_dir/push-$(printf '%s' "$line" | jq -r .target).log" 2>&1; then
+                dpf_fail_run "$run_dir" publish
+                dpf_log ERROR "publish: push failed for $ref"
+                exit 6
+            fi
+        fi
+        if raw=$(skopeo inspect --raw "docker://$ref" 2>/dev/null); then
+            actual="sha256:$(printf '%s' "$raw" | shasum -a 256 | awk '{print $1}')"
+            if [ -n "$digest" ] && [ "$actual" != "$digest" ]; then
+                dpf_fail_run "$run_dir" publish
+                dpf_log ERROR "publish: pullback digest mismatch for $ref"
+                exit 6
+            fi
+        else
+            dpf_fail_run "$run_dir" publish
+            dpf_log ERROR "publish: pullback failed for $ref"
+            exit 6
+        fi
+        skopeo copy --all --preserve-digests "docker://$ref" \
+            "docker://$DPF_REGISTRY/$name:$DPF_IMAGE_ALIAS" >/dev/null 2>&1 || {
+            dpf_fail_run "$run_dir" publish
+            dpf_log ERROR "publish: alias push failed for $name"
+            exit 6
+        }
+    done <"$run_dir/.publish-images.ndjson"
+
+    mkdir -p "$run_dir/pulled-charts"
+    while IFS= read -r line; do
+        name=$(printf '%s' "$line" | jq -r .name)
+        version=$(printf '%s' "$line" | jq -r .version)
+        sha=$(printf '%s' "$line" | jq -r .archive_sha256)
+        tgz="$run_dir/charts/$name-$version.tgz"
+        [ -s "$tgz" ] || { dpf_fail_run "$run_dir" publish; dpf_log ERROR "publish: missing $tgz"; exit 6; }
+        if ! skopeo inspect --raw "docker://$DPF_REGISTRY/$name:$version" >/dev/null 2>&1; then
+            if ! helm push "$tgz" "$DPF_HELM_REGISTRY" >"$run_dir/push-chart-$name.log" 2>&1; then
+                dpf_fail_run "$run_dir" publish
+                dpf_log ERROR "publish: helm push failed for $name"
+                exit 6
+            fi
+        fi
+        if ! helm pull "oci://$DPF_REGISTRY/$name" --version "$version" \
+            --destination "$run_dir/pulled-charts" >"$run_dir/pull-chart-$name.log" 2>&1 ||
+            ! cmp -s "$tgz" "$run_dir/pulled-charts/$(basename "$tgz")"; then
+            dpf_fail_run "$run_dir" publish
+            dpf_log ERROR "publish: chart pullback mismatch for $name"
+            exit 6
+        fi
+        alias_version="${prefix#v}-$DPF_CHART_ALIAS_SUFFIX"
+        if skopeo copy --all "docker://$DPF_REGISTRY/$name:$version" \
+            "docker://$DPF_REGISTRY/$name:$alias_version" >/dev/null 2>&1 &&
+            helm pull "oci://$DPF_REGISTRY/$name" --version "$alias_version" \
+                --destination "$run_dir/pulled-charts" >/dev/null 2>&1; then
+            dpf_log INFO "publish: chart alias $name:$alias_version"
+        else
+            dpf_log WARN "chart alias $name:$alias_version rejected; continuing without it"
+        fi
+    done <"$run_dir/.publish-charts.ndjson"
+
+    jq --arg a "$DPF_IMAGE_ALIAS" '[.[] | . + {published: true, alias: ($a)}]' \
+        "$images_file" >"$run_dir/published-image-inventory.json"
+    jq --arg a "${prefix#v}-$DPF_CHART_ALIAS_SUFFIX" '[.[] | . + {published: true, alias: ($a)}]' \
+        "$charts_file" >"$run_dir/published-chart-inventory.json"
+
+    jq '.result = "ok" | .stage = "publish"
+        | .stages_done = ((.stages_done // []) + ["publish"] | unique)' \
+        "$run_dir/run.json" >"$run_dir/run.json.tmp" && mv "$run_dir/run.json.tmp" "$run_dir/run.json"
+    dpf_log INFO "publish: immutable tags and aliases are in place"
+}
+
+cmd_verify() {
+    local run_dir="" rc=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --run-dir) run_dir=${2:-}; shift 2 ;;
+            *) dpf_die "verify: unknown flag $1" ;;
+        esac
+    done
+    [ -n "$run_dir" ] || run_dir=$(dpf_latest_run_dir) || dpf_die "verify: no run directory"
+    local wt tag build_image
+    wt=$(jq -r .worktree "$run_dir/run.json")
+    tag=$(jq -r .tag "$run_dir/run.json")
+    build_image=$(jq -r '.build_image // empty' "$run_dir/run.json")
+    [ -d "$wt" ] || dpf_die "verify: worktree $wt is missing"
+
+    dpf_verify_step() { # name command...
+        local name=$1
+        shift
+        if "$@" >"$run_dir/verify-$name.log" 2>&1; then
+            printf '0\n' >"$run_dir/$name.exit"
+            dpf_log INFO "verify: $name passed"
+            return 0
+        fi
+        printf '1\n' >"$run_dir/$name.exit"
+        dpf_log ERROR "verify: $name failed; see $run_dir/verify-$name.log"
+        rc=5
+        return 1
+    }
+
+    if [ "${DPF_SKIP_DOCKER_VERIFY:-false}" = true ]; then
+        dpf_log WARN "verify: docker-dependent checks skipped (DPF_SKIP_DOCKER_VERIFY=true)"
+        for name in focused-tests verify-images verify-charts release-check-airgap-bom; do
+            printf '0\n' >"$run_dir/$name.exit"
+        done
+    else
+        [ -n "$build_image" ] || dpf_die "verify: run.json has no build_image"
+        dpf_verify_step focused-tests docker run --rm -v "$wt:/src" -w /src "$build_image" \
+            go test ./internal/provisioning/hostagent/util/... || true
+        dpf_verify_step verify-images python3 "$HERE/verify-images.py" \
+            --run-dir "$run_dir" --worktree "$wt" --tag "$tag" --registry "$DPF_REGISTRY" || true
+        dpf_verify_step verify-charts python3 "$HERE/verify-charts.py" \
+            --run-dir "$run_dir" --worktree "$wt" --openshift-dpf "$DPF_OPENSHIFT_DPF" --tag "$tag" || true
+        dpf_verify_bom() {
+            ( cd "$wt" && make -j1 REGISTRY="$DPF_REGISTRY" UPSTREAM_REGISTRY="$DPF_REGISTRY" \
+                TAG="$tag" release-check-airgap-bom )
+        }
+        dpf_verify_step release-check-airgap-bom dpf_verify_bom || true
+    fi
+
+    if [ "$rc" -ne 0 ]; then
+        dpf_fail_run "$run_dir" verify
+        exit 5
+    fi
+    jq '.result = "ok" | .stage = "verify"
+        | .stages_done = ((.stages_done // []) + ["verify"] | unique)' \
         "$run_dir/run.json" >"$run_dir/run.json.tmp" && mv "$run_dir/run.json.tmp" "$run_dir/run.json"
 }
 

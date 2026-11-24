@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Test double for skopeo. Serves `inspect --raw` from a JSON map and logs copies.
+set -u
+state=${FAKE_SKOPEO_STATE:-}
+log=${FAKE_SKOPEO_LOG:-}
+if [ -n "$log" ]; then
+    printf '%s\n' "$*" >>"$log"
+fi
+cmd=${1:-}
+[ "$#" -gt 0 ] && shift
+case "$cmd" in
+    inspect)
+        ref=""
+        for a in "$@"; do ref=$a; done
+        ref=${ref#docker://}
+        if [ -n "$state" ] && [ -f "$state" ]; then
+            out=$(jq -r --arg r "$ref" '.[$r] // empty' "$state")
+            if [ -n "$out" ]; then
+                printf '%s' "$out"
+                exit 0
+            fi
+        fi
+        printf 'manifest unknown: %s\n' "$ref" >&2
+        exit 1
+        ;;
+    copy)
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac

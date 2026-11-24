@@ -145,6 +145,130 @@ test_state_write_atomic() {
     return 0
 }
 
+REG=quay.io/itsoiref
+
+# --- Task 7: publish -------------------------------------------------------
+
+publish_fixture() { # dir tag
+    local run=$1 tag=$2 raw='{"mediaType":"application/vnd.oci.image.index.v1+json"}'
+    mkdir -p "$run/images" "$run/charts"
+    make_run_dir "$run" "$tag" "$TMP/pub-wt"
+    printf 'oci\n' >"$run/images/keepalived.oci.tar"
+    printf '%s' "$raw" >"$TMP/pub-raw.json"
+    printf '%s' "$raw" | shasum -a 256 | awk '{print "sha256:" $1}'
+}
+
+test_publish_conflict_aborts_first() {
+    local run="$TMP/pub-conflict" tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1 ref out rc
+    local actual
+    actual=$(publish_fixture "$run" "$tag")
+    ref="$REG/dpf-keepalived:$tag"
+    jq -n --arg r "$ref" --arg a "$actual" \
+        '[{target:"keepalived",name:"dpf-keepalived",ref:$r,archive_sha256:"x",digest:"sha256:deadbeef"}]' \
+        >"$run/local-image-inventory.json"
+    jq -n --arg r "$ref" --arg raw "$(cat "$TMP/pub-raw.json")" '{($r):$raw}' >"$TMP/pub-state.json"
+    : >"$TMP/pub-log"
+    out=$(PATH="$ROOT/tests/fake-bin:$PATH" FAKE_SKOPEO_STATE="$TMP/pub-state.json" \
+        FAKE_SKOPEO_LOG="$TMP/pub-log" bash "$ROOT/refresh.sh" publish --run-dir "$run" 2>&1)
+    rc=$?
+    assert_rc 6 "$rc" "conflict rc" || return 1
+    case "$out" in *CONFLICT*) ;; *) fail "no CONFLICT: $out"; return 1 ;; esac
+    if grep -q 'copy ' "$TMP/pub-log"; then
+        fail "copy ran before abort"
+        return 1
+    fi
+}
+
+test_publish_skips_identical() {
+    local run="$TMP/pub-same" tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1 ref actual
+    actual=$(publish_fixture "$run" "$tag")
+    ref="$REG/dpf-keepalived:$tag"
+    jq -n --arg r "$ref" --arg a "$actual" \
+        '[{target:"keepalived",name:"dpf-keepalived",ref:$r,archive_sha256:"x",digest:$a}]' \
+        >"$run/local-image-inventory.json"
+    jq -n --arg r "$ref" --arg raw "$(cat "$TMP/pub-raw.json")" '{($r):$raw}' >"$TMP/pub-state2.json"
+    : >"$TMP/pub-log2"
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_SKOPEO_STATE="$TMP/pub-state2.json" \
+        FAKE_SKOPEO_LOG="$TMP/pub-log2" bash "$ROOT/refresh.sh" publish --run-dir "$run" >/dev/null 2>&1 || {
+        fail "identical publish rc"
+        return 1
+    }
+    if grep -q 'oci-archive:' "$TMP/pub-log2"; then
+        fail "identical manifest was copied"
+        return 1
+    fi
+    grep -q 'jsonfix-latest' "$TMP/pub-log2" || { fail "image alias not copied"; return 1; }
+}
+
+test_alias_failure_is_warning() {
+    local run="$TMP/pub-alias" tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1 ref actual out rc alias
+    actual=$(publish_fixture "$run" "$tag")
+    ref="$REG/dpf-keepalived:$tag"
+    jq -n --arg r "$ref" --arg a "$actual" \
+        '[{target:"keepalived",name:"dpf-keepalived",ref:$r,archive_sha256:"x",digest:$a}]' \
+        >"$run/local-image-inventory.json"
+    printf 'chart\n' >"$run/charts/dpf-operator-$tag.tgz"
+    local csha
+    csha=$(shasum -a 256 "$run/charts/dpf-operator-$tag.tgz" | awk '{print $1}')
+    jq -n --arg v "$tag" --arg s "$csha" '[{name:"dpf-operator",version:$v,archive_sha256:$s}]' \
+        >"$run/local-chart-inventory.json"
+    jq -n --arg r "$ref" --arg raw "$(cat "$TMP/pub-raw.json")" '{($r):$raw}' >"$TMP/pub-state3.json"
+    : >"$TMP/pub-log3"
+    alias=30.0.0-jsonfix-latest
+    out=$(PATH="$ROOT/tests/fake-bin:$PATH" FAKE_SKOPEO_STATE="$TMP/pub-state3.json" \
+        FAKE_SKOPEO_LOG="$TMP/pub-log3" FAKE_HELM_CHARTS_DIR="$run/charts" \
+        FAKE_HELM_FAIL_VERSION="$alias" bash "$ROOT/refresh.sh" publish --run-dir "$run" 2>&1)
+    rc=$?
+    assert_rc 0 "$rc" "alias failure rc" || return 1
+    case "$out" in *WARN*"chart alias"*) ;; *) fail "no chart alias warning: $out"; return 1 ;; esac
+    grep -q 'jsonfix-latest' "$TMP/pub-log3" || { fail "image alias missing"; return 1; }
+}
+
+# --- Task 6: verify --------------------------------------------------------
+
+test_verify_images_rejects_wrong_tag() {
+    local d="$TMP/vimg" wt="$TMP/vwt"
+    mkdir -p "$d" "$wt"
+    printf 'module x\n' >"$wt/go.mod"
+    jq -n '[{target:"keepalived",name:"dpf-keepalived",ref:"quay.io/itsoiref/dpf-keepalived:v1",archive_sha256:"x",digest:"y"}]' \
+        >"$d/local-image-inventory.json"
+    python3 "$ROOT/verify-images.py" --run-dir "$d" --worktree "$wt" --tag v2 --preflight \
+        >/dev/null 2>"$d/err"
+    assert_rc 1 $? "wrong image tag rc" || return 1
+    grep -q 'wrong tag' "$d/err" || { fail "wrong tag not reported"; return 1; }
+    jq -n '[{target:"keepalived",name:"dpf-keepalived",ref:"quay.io/itsoiref/dpf-keepalived:v2",archive_sha256:"x",digest:"y"}]' \
+        >"$d/local-image-inventory.json"
+    python3 "$ROOT/verify-images.py" --run-dir "$d" --worktree "$wt" --tag v2 --preflight \
+        >"$d/out" 2>&1
+    assert_rc 0 $? "matching image tag rc" || return 1
+    grep -q '^PASS' "$d/out" || { fail "no PASS from verify-images"; return 1; }
+}
+
+test_verify_charts_rejects_wrong_tag() {
+    local d="$TMP/vchart" wt="$TMP/vwt2"
+    mkdir -p "$d" "$wt"
+    jq -n '[{name:"dpf-operator",version:"v1",archive_sha256:"x"}]' >"$d/local-chart-inventory.json"
+    python3 "$ROOT/verify-charts.py" --run-dir "$d" --worktree "$wt" --openshift-dpf "$wt" --tag v2 --preflight \
+        >/dev/null 2>"$d/err"
+    assert_rc 1 $? "wrong chart tag rc" || return 1
+    grep -q 'wrong tag' "$d/err" || { fail "wrong chart tag not reported"; return 1; }
+    jq -n '[{name:"dpf-operator",version:"v2",archive_sha256:"x"}]' >"$d/local-chart-inventory.json"
+    python3 "$ROOT/verify-charts.py" --run-dir "$d" --worktree "$wt" --openshift-dpf "$wt" --tag v2 --preflight \
+        >/dev/null 2>&1
+    assert_rc 0 $? "matching chart tag rc" || return 1
+}
+
+test_verify_stage_skip_seam() {
+    local run="$TMP/verify-run" wt="$TMP/verify-wt"
+    mkdir -p "$run" "$wt"
+    make_run_dir "$run" v30.0.0-main.aaaabbbbcccc.jsonfix.1 "$wt"
+    jq --arg b "docker.io/library/golang:1.26.10" '.build_image = $b' "$run/run.json" >"$run/t" && mv "$run/t" "$run/run.json"
+    DPF_SKIP_DOCKER_VERIFY=true bash "$ROOT/refresh.sh" verify --run-dir "$run" >/dev/null 2>&1
+    assert_rc 0 $? "verify skip rc" || return 1
+    assert_eq verify "$(jq -r .stage "$run/run.json")" "verify stage recorded" || return 1
+    [ -f "$run/verify-images.exit" ] || { fail "exit file missing"; return 1; }
+}
+
 # --- Task 5: build ---------------------------------------------------------
 
 make_run_dir() { # dir tag worktree
@@ -430,6 +554,12 @@ run_test test_release_prep_rejects_extra_files
 run_test test_check_skip_and_new
 run_test test_build_command_and_reuse
 run_test test_build_failure_rc
+run_test test_verify_images_rejects_wrong_tag
+run_test test_verify_charts_rejects_wrong_tag
+run_test test_verify_stage_skip_seam
+run_test test_publish_conflict_aborts_first
+run_test test_publish_skips_identical
+run_test test_alias_failure_is_warning
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]
