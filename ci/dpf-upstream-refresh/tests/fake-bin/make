@@ -37,6 +37,21 @@ case " $* " in
 esac
 
 case " $* " in
+    *helm-package-*)
+        chartsdir=""
+        for a in "$@"; do
+            case "$a" in CHARTSDIR=*) chartsdir=${a#CHARTSDIR=} ;; esac
+        done
+        if [ -n "$chartsdir" ]; then
+            mkdir -p "$chartsdir"
+            for name in dpf-operator dpu-networking dpf-storage; do
+                printf '%s\n' "$name" >"$chartsdir/$name-$tag.tgz"
+            done
+        fi
+        ;;
+esac
+
+case " $* " in
     *docker-build-*)
         if [ -n "${FAKE_MAKE_FAIL:-}" ] && [ "${FAKE_MAKE_FAIL}" = "$(printf '%s\n' "$*" | sed -n 's/.*\(docker-build-[a-z-]*\).*/\1/p')" ]; then
             exit 1

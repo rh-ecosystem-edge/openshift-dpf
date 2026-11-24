@@ -218,6 +218,90 @@ test_dry_run_stops_after_verify() {
     fi
 }
 
+# --- Final-review fixes ----------------------------------------------------
+
+run_fixture() { # dir repo
+    local t=$1 repo=$2
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    : >"$t/make.log"
+    : >"$t/gh.log"
+    : >"$t/skopeo.log"
+}
+
+run_with_fakes() { # t repo [extra env...]
+    local t=$1 repo=$2
+    shift 2
+    # shellcheck disable=SC2046
+    env PATH="$ROOT/tests/fake-bin:$PATH" FAKE_MAKE_LOG="$t/make.log" \
+        FAKE_GH_LOG="$t/gh.log" FAKE_SKOPEO_LOG="$t/skopeo.log" \
+        DPF_RUN_ROOT="$t" DPF_SOURCE_REPO="$repo" DPF_INPUTS_DIR="$t/inputs" \
+        DPF_DOCA_INSTALLER_SHA256="$H1" DPF_DEPLOYMENT_TOOL_SHA256="$H2" \
+        DPF_SKIP_PREFLIGHT=true DPF_SKIP_DOCKER_VERIFY=true DPF_SKIP_IMAGE_RESOLVE=true \
+        "$@" bash "$ROOT/refresh.sh" run --dry-run
+}
+
+test_run_is_idempotent() {
+    local repo t c1 c2 n1 n2
+    repo=$(seed_clone) || { echo "SKIP idempotence: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/idem"
+    run_fixture "$t" "$repo"
+    run_with_fakes "$t" "$repo" >/dev/null 2>"$t/err1" || { fail "first run: $(tail -2 "$t/err1")"; return 1; }
+    n1=$(grep -c 'docker-build-keepalived' "$t/make.log")
+    c1=$(jq -r .source_commit "$t"/artifacts/dpf-daily-*/run.json)
+    run_with_fakes "$t" "$repo" >/dev/null 2>"$t/err2" || { fail "second run: $(tail -2 "$t/err2")"; return 1; }
+    n2=$(grep -c 'docker-build-keepalived' "$t/make.log")
+    c2=$(jq -r .source_commit "$t"/artifacts/dpf-daily-*/run.json)
+    assert_eq "$c1" "$c2" "source commit stable across retries" || return 1
+    assert_eq "$n1" "$n2" "verified archive reused on retry" || return 1
+}
+
+test_run_records_failure_in_state() {
+    local repo t rc
+    repo=$(seed_clone) || { echo "SKIP failure state: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/runfail"
+    run_fixture "$t" "$repo"
+    run_with_fakes "$t" "$repo" FAKE_MAKE_FAIL=docker-build-keepalived >/dev/null 2>"$t/err"
+    rc=$?
+    assert_rc 4 "$rc" "failing build rc" || return 1
+    assert_eq failed "$(jq -r .result "$t/state/dpf-daily.json")" "failure recorded" || return 1
+    assert_eq 1 "$(jq -r .consecutive_failures "$t/state/dpf-daily.json")" "failure counted" || return 1
+    [ ! -e "$t/state/.lock" ] || { fail "lock not released on failure"; return 1; }
+}
+
+test_prepare_uses_patches_dir() {
+    local repo t run ph
+    repo=$(seed_clone) || { echo "SKIP patches dir: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/pdir"
+    mkdir -p "$t/custom"
+    cp "$ROOT"/workarounds/*.patch "$t/custom/"
+    printf '\n# adapted locally\n' >>"$t/custom/0002-hostagent-mlxconfig-fallback.patch"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    ph=$(cd "$t/custom" && for f in *.patch; do printf '%s\t%s\n' "$(basename "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')"; done | LC_ALL=C sort | shasum -a 256 | awk '{print $1}')
+    # shellcheck disable=SC2046
+    run=$(env DPF_SKIP_RELEASE_PREP=true $(prepare_env "$repo" "$t") \
+        bash "$ROOT/refresh.sh" prepare --sha d83dfab90 --patches "$t/custom" 2>"$t/err") || {
+        fail "prepare --patches rc: $(tail -2 "$t/err")"
+        return 1
+    }
+    assert_eq "$ph" "$(jq -r .patch_sha256 "$run/run.json")" "custom patch hash recorded" || return 1
+    grep -q 'adapted locally' "$run/patches/0002-hostagent-mlxconfig-fallback.patch" ||
+        { fail "custom patches not seeded"; return 1; }
+}
+
+test_publish_refuses_unverified() {
+    local run="$TMP/pub-unverified"
+    mkdir -p "$run/images"
+    make_run_dir "$run" v30.0.0-main.aaaabbbbcccc.jsonfix.1 "$TMP/pub-unv-wt"
+    jq '.verify_skipped = true' "$run/run.json" >"$run/t" && mv "$run/t" "$run/run.json"
+    printf '[]\n' >"$run/local-image-inventory.json"
+    printf '[]\n' >"$run/local-chart-inventory.json"
+    bash "$ROOT/refresh.sh" publish --run-dir "$run" >/dev/null 2>&1
+    assert_rc 6 $? "unverified publish refused" || return 1
+}
+
 REG=quay.io/itsoiref
 
 # --- Task 7: publish -------------------------------------------------------
@@ -777,6 +861,10 @@ run_test test_lock_busy_and_stale
 run_test test_cleanup_keeps_metadata
 run_test test_failure_writes_consecutive_failures
 run_test test_dry_run_stops_after_verify
+run_test test_run_is_idempotent
+run_test test_run_records_failure_in_state
+run_test test_prepare_uses_patches_dir
+run_test test_publish_refuses_unverified
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]

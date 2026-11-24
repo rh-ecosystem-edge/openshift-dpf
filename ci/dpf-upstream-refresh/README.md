@@ -38,5 +38,6 @@ Task id: `scheduled-task:4b70063b-fcdb-4c3d-98ac-e49e4dcd2b16`.
 
 Exit codes: 0 success/skip/busy, 1 preflight, 2 patch conflict, 3 release-prep,
 4 build, 5 verify, 6 publish, 7 PR, 8 unexpected PR paths. A failed run keeps
-its worktree and logs; the next run retries the same upstream SHA and reuses
-verified archives.
+its worktree and logs; the next run retries the same upstream SHA, reuses
+verified archives and charts, and resumes the same run directory. `publish`
+refuses a run whose verification was skipped.

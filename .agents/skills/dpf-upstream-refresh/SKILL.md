@@ -36,14 +36,19 @@ Exit codes: 0 success/skip/busy, 1 preflight, 2 patch conflict
 
 ## The only judgment calls
 
-1. **Patch conflict (exit 2).** The source worktree is kept at
-   `$DPF_ARTIFACTS_ROOT/dpf-daily-<sha12>-jsonfix.<N>` (see `run.json`), and the
-   two patch files are in `<run-dir>/patches/`. Edit the Go source / overlay in
-   that worktree until the change is correct, regenerate both patches against
-   the new upstream SHA, put them in `<run-dir>/patches/`, and re-run
-   `refresh.sh prepare`. Then continue with `build`, `verify`, `publish`, and
-   `pr --patches <run-dir>/patches`. If you cannot make the workaround apply
-   and pass verification, stop, leave the worktree, and report.
+1. **Patch conflict (exit 2).** `git apply --3way` leaves conflict markers in the
+   source worktree at
+   `~/work/pi-projects/DPF/.worktrees/dpf-daily-<sha12>` (the run directory in
+   `run.json` also names it). Resolve the source so the workaround is correct on
+   the new upstream SHA, regenerate both patch files into
+   `<run-dir>/patches/`, then run
+   `refresh.sh prepare --sha <sha> --patches <run-dir>/patches` and
+   `refresh.sh run --sha <sha> --patches <run-dir>/patches`; `run` resumes the
+   existing run directory and carries the adapted patches into the PR
+   (`pr --patches`). `run` also picks up the patches from
+   `origin/dpf/upstream-refresh` automatically when they differ from
+   `upstream/main`. If you cannot make the workaround apply and pass
+   verification, stop, leave the worktree, and report.
 2. **PR prose.** Before `pr`, you may write `<run-dir>/pr-body.md` and pass
    `--body`. Say plainly when the workaround patches changed and why. Never
    invent digests, versions or verification results.

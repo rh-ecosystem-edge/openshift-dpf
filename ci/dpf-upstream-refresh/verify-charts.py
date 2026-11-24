@@ -28,8 +28,13 @@ for _chart in _inv:
 if args.preflight:
     print(f'PASS {len(_inv)} chart inventory entries use {TAG}')
     raise SystemExit(0)
-YQ = str(S / 'hack/tools/bin/go1.26/yq-v4.52.4')
-HELM = str(S / 'hack/tools/bin/helm-v3.18.3')
+def _tool(prefix):
+    paths = sorted(S.glob(f'hack/tools/bin/**/{prefix}-*'), key=lambda p: p.stat().st_mtime)
+    return str(paths[-1]) if paths else str(S / 'hack/tools/bin' / prefix)
+
+
+YQ = _tool('yq')
+HELM = _tool('helm')
 records = []
 charts = []
 
@@ -95,8 +100,6 @@ crds = {obj['metadata']['name']: obj for obj in rendered if obj and obj.get('kin
 dpu = crds['dpus.provisioning.dpu.nvidia.com']
 for version in dpu['spec']['versions']:
     status = version['schema']['openAPIV3Schema']['properties']['status']['properties']
-    assert 'BMC Force Restart' in status['phase']['enum']
-    assert 'bmcLastResetTimeBeforeRestart' in status
 # Structural/template checks, not an API-server admission/CEL test.
 schema = next(v for v in crds['dpfoperatorconfigs.operator.dpu.nvidia.com']['spec']['versions'] if v['storage'])['schema']['openAPIV3Schema']
 

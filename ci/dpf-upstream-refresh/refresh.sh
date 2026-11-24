@@ -3,6 +3,7 @@
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+REFRESH="$HERE/refresh.sh"
 # shellcheck source=/dev/null
 . "$HERE/config.env"
 # shellcheck source=/dev/null
@@ -75,7 +76,9 @@ dpf_release_allowed() { # relative path
 }
 
 dpf_release_prep() { # worktree run_dir tag sha12
-    local wt=$1 run_dir=$2 tag=$3 sha12=$4 old_tag rel changed bad=0
+    local wt=$1 run_dir=$2 tag=$3 sha12=$4 old_tag rel changed bad=0 cdate
+    cdate=$(git -C "$wt" show -s --format=%cI HEAD)
+    export GIT_AUTHOR_DATE="$cdate" GIT_COMMITTER_DATE="$cdate"
     if ! ( cd "$wt" && make -j1 \
         REGISTRY="$DPF_REGISTRY" UPSTREAM_REGISTRY="$DPF_REGISTRY" \
         HELM_REGISTRY="$DPF_HELM_REGISTRY" UPSTREAM_HELM_REGISTRY="$DPF_HELM_REGISTRY" \
@@ -142,7 +145,8 @@ cmd_check() {
         printf 'ERROR cannot fetch %s/%s\n' "$DPF_UPSTREAM_REMOTE" "$DPF_UPSTREAM_BRANCH"
         return 1
     fi
-    sha=$(git -C "$DPF_SOURCE_REPO" rev-parse FETCH_HEAD)
+    sha=$(git -C "$DPF_SOURCE_REPO" rev-parse \
+        "refs/remotes/$DPF_UPSTREAM_REMOTE/$DPF_UPSTREAM_BRANCH")
     ph=$(dpf_patch_hash "$HERE/workarounds")
     if out=$(dpf_should_skip "$DPF_STATE_FILE" "$sha" "$ph"); then
         printf '%s\n' "$out"
@@ -177,6 +181,38 @@ dpf_latest_run_dir() {
     return 1
 }
 
+dpf_upstream_sha() {
+    git -C "$DPF_SOURCE_REPO" rev-parse \
+        "refs/remotes/$DPF_UPSTREAM_REMOTE/$DPF_UPSTREAM_BRANCH" 2>/dev/null
+}
+
+dpf_find_run_for_sha() { # sha
+    local sha=$1 d
+    # shellcheck disable=SC2045
+    for d in $(ls -1dt "$DPF_ARTIFACTS_ROOT"/dpf-daily-* 2>/dev/null); do
+        [ -f "$d/run.json" ] || continue
+        if [ "$(jq -r .sha "$d/run.json" 2>/dev/null)" = "$sha" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+dpf_patches_from_rolling() {
+    local tmp="$DPF_RUN_ROOT/state/rolling-patches" dir
+    git -C "$DPF_OPENSHIFT_DPF" fetch -q origin "$DPF_PR_BRANCH" 2>/dev/null || return 1
+    git -C "$DPF_OPENSHIFT_DPF" rev-parse --verify "refs/remotes/origin/$DPF_PR_BRANCH" >/dev/null 2>&1 || return 1
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    git -C "$DPF_OPENSHIFT_DPF" archive "refs/remotes/origin/$DPF_PR_BRANCH" \
+        ci/dpf-upstream-refresh/workarounds 2>/dev/null | tar -x -C "$tmp" 2>/dev/null || return 1
+    dir="$tmp/ci/dpf-upstream-refresh/workarounds"
+    [ -d "$dir" ] || return 1
+    [ "$(dpf_patch_hash "$dir")" != "$(dpf_patch_hash "$HERE/workarounds")" ] || return 1
+    printf '%s\n' "$dir"
+}
+
 dpf_fail_run() { # run_dir stage
     jq --arg s "$2" '.result = "failed" | .stage = $s' "$1/run.json" >"$1/run.json.tmp" &&
         mv "$1/run.json.tmp" "$1/run.json"
@@ -198,14 +234,31 @@ dpf_build_image() { # worktree
 }
 
 dpf_archive_verified() { # run_dir target archive
-    local expected actual
+    local expected actual sidecar="$1/images/$2.sha256"
     [ -s "$3" ] || return 1
+    actual=$(shasum -a 256 "$3" | awk '{print $1}')
+    if [ -f "$sidecar" ] && [ "$(cat "$sidecar")" = "$actual" ]; then
+        return 0
+    fi
     [ -f "$1/local-image-inventory.json" ] || return 1
     expected=$(jq -r --arg t "$2" '.[] | select(.target == $t) | .archive_sha256' \
         "$1/local-image-inventory.json" 2>/dev/null)
     [ -n "$expected" ] || return 1
-    actual=$(shasum -a 256 "$3" | awk '{print $1}')
     [ "$expected" = "$actual" ]
+}
+
+dpf_charts_verified() { # run_dir
+    local f expected actual
+    [ -s "$1/local-chart-inventory.json" ] || return 1
+    jq -e 'length > 0' "$1/local-chart-inventory.json" >/dev/null 2>&1 || return 1
+    while IFS= read -r f; do
+        expected=$(printf '%s' "$f" | jq -r .archive_sha256)
+        actual=$(shasum -a 256 "$1/charts/$(printf '%s' "$f" | jq -r .name)-$(printf '%s' "$f" | jq -r .version).tgz" 2>/dev/null | awk '{print $1}')
+        [ -n "$actual" ] && [ "$expected" = "$actual" ] || return 1
+    done <<EOF
+$(jq -c '.[]' "$1/local-chart-inventory.json")
+EOF
+    return 0
 }
 
 cmd_build() {
@@ -224,7 +277,7 @@ cmd_build() {
     wt=$(jq -r .worktree "$run_dir/run.json")
     tag=$(jq -r .tag "$run_dir/run.json")
     [ -d "$wt" ] || dpf_die "build: worktree $wt is missing"
-    date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    date=$(git -C "$wt" show -s --format=%cI HEAD 2>/dev/null) || date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     if ! build_image=$(dpf_build_image "$wt"); then
         dpf_fail_run "$run_dir" build
         dpf_log ERROR "build: cannot resolve the golang build image from go.mod"
@@ -265,6 +318,7 @@ cmd_build() {
             dpf_log ERROR "build: $target produced no archive"
             exit 4
         fi
+        shasum -a 256 "$a" | awk '{print $1}' >"$run_dir/images/$target.sha256"
     done
 
     local images='[]'
@@ -281,7 +335,7 @@ cmd_build() {
     done
     dpf_state_write "$run_dir/local-image-inventory.json" "$images"
 
-    if [ -z "$only" ]; then
+    if [ -z "$only" ] && ! dpf_charts_verified "$run_dir"; then
         dpf_log INFO "build: packaging charts"
         if ! ( cd "$wt" && make -j1 "DATE=$date" \
             "FULL_COMMIT=$(git -C "$wt" rev-parse HEAD)" \
@@ -334,15 +388,25 @@ cmd_publish() {
     local charts_file="$run_dir/local-chart-inventory.json"
     [ -s "$images_file" ] || dpf_die "publish: no image inventory"
     [ -s "$charts_file" ] || printf '[]\n' >"$charts_file"
+    if [ "$(jq -r '.verify_skipped // false' "$run_dir/run.json")" = true ]; then
+        dpf_fail_run "$run_dir" publish
+        dpf_log ERROR "publish: refusing to publish a run whose verification was skipped"
+        exit 6
+    fi
 
-    local line ref digest archive raw actual name version sha
+    local line ref digest archive actual name version sha
     jq -c '.[]' "$images_file" >"$run_dir/.publish-images.ndjson"
     while IFS= read -r line; do
         ref=$(printf '%s' "$line" | jq -r .ref)
         digest=$(printf '%s' "$line" | jq -r '.digest // ""')
-        if raw=$(skopeo inspect --raw "docker://$ref" 2>"$run_dir/.inspect.err"); then
-            actual="sha256:$(printf '%s' "$raw" | shasum -a 256 | awk '{print $1}')"
-            if [ -n "$digest" ] && [ "$actual" != "$digest" ]; then
+        if [ -z "$digest" ]; then
+            dpf_fail_run "$run_dir" publish
+            dpf_log ERROR "publish: inventory has no digest for $ref; refusing to publish"
+            exit 6
+        fi
+        if skopeo inspect --raw "docker://$ref" >"$run_dir/.manifest.json" 2>"$run_dir/.inspect.err"; then
+            actual="sha256:$(shasum -a 256 <"$run_dir/.manifest.json" | awk '{print $1}')"
+            if [ "$actual" != "$digest" ]; then
                 printf 'CONFLICT %s\n' "$ref"
                 dpf_fail_run "$run_dir" publish
                 exit 6
@@ -360,8 +424,8 @@ cmd_publish() {
         version=$(printf '%s' "$line" | jq -r .version)
         sha=$(printf '%s' "$line" | jq -r .archive_sha256)
         ref="$DPF_REGISTRY/$name:$version"
-        if raw=$(skopeo inspect --raw "docker://$ref" 2>"$run_dir/.inspect.err"); then
-            if ! printf '%s' "$raw" | jq -r '.layers[]?.digest // empty' | grep -q "^sha256:$sha$"; then
+        if skopeo inspect --raw "docker://$ref" >"$run_dir/.manifest.json" 2>"$run_dir/.inspect.err"; then
+            if ! jq -r '.layers[]?.digest // empty' <"$run_dir/.manifest.json" | grep -q "^sha256:$sha$"; then
                 printf 'CONFLICT %s\n' "$ref"
                 dpf_fail_run "$run_dir" publish
                 exit 6
@@ -388,9 +452,9 @@ cmd_publish() {
                 exit 6
             fi
         fi
-        if raw=$(skopeo inspect --raw "docker://$ref" 2>/dev/null); then
-            actual="sha256:$(printf '%s' "$raw" | shasum -a 256 | awk '{print $1}')"
-            if [ -n "$digest" ] && [ "$actual" != "$digest" ]; then
+        if skopeo inspect --raw "docker://$ref" >"$run_dir/.manifest.json" 2>/dev/null; then
+            actual="sha256:$(shasum -a 256 <"$run_dir/.manifest.json" | awk '{print $1}')"
+            if [ "$actual" != "$digest" ]; then
                 dpf_fail_run "$run_dir" publish
                 dpf_log ERROR "publish: pullback digest mismatch for $ref"
                 exit 6
@@ -400,12 +464,6 @@ cmd_publish() {
             dpf_log ERROR "publish: pullback failed for $ref"
             exit 6
         fi
-        skopeo copy --all --preserve-digests "docker://$ref" \
-            "docker://$DPF_REGISTRY/$name:$DPF_IMAGE_ALIAS" >/dev/null 2>&1 || {
-            dpf_fail_run "$run_dir" publish
-            dpf_log ERROR "publish: alias push failed for $name"
-            exit 6
-        }
     done <"$run_dir/.publish-images.ndjson"
 
     mkdir -p "$run_dir/pulled-charts"
@@ -439,6 +497,18 @@ cmd_publish() {
             dpf_log WARN "chart alias $name:$alias_version rejected; continuing without it"
         fi
     done <"$run_dir/.publish-charts.ndjson"
+
+    # Move the image aliases only after every immutable tag is pushed and verified.
+    while IFS= read -r line; do
+        ref=$(printf '%s' "$line" | jq -r .ref)
+        name=$(printf '%s' "$line" | jq -r .name)
+        if skopeo copy --all --preserve-digests "docker://$ref" \
+            "docker://$DPF_REGISTRY/$name:$DPF_IMAGE_ALIAS" >/dev/null 2>"$run_dir/.alias.err"; then
+            dpf_log INFO "publish: image alias $name:$DPF_IMAGE_ALIAS"
+        else
+            dpf_log WARN "image alias $name:$DPF_IMAGE_ALIAS failed; immutable tag remains valid"
+        fi
+    done <"$run_dir/.publish-images.ndjson"
 
     jq --arg a "$DPF_IMAGE_ALIAS" '[.[] | . + {published: true, alias: ($a)}]' \
         "$images_file" >"$run_dir/published-image-inventory.json"
@@ -489,6 +559,12 @@ cmd_pr() {
     fi
     doc="$repo_wt/$DPF_DOC"
     [ -f "$doc" ] || dpf_die "pr: $DPF_DOC missing; the doc rename must land first"
+    local prev_patch workaround_note=""
+    prev_patch=$(dpf_state_get "$DPF_STATE_FILE" patch_sha256)
+    if [ -n "$prev_patch" ] && [ "$prev_patch" != "$(jq -r '.patch_sha256 // ""' "$run_dir/run.json")" ]; then
+        workaround_note="**Workaround patches CHANGED** in this release; review the diff under ci/dpf-upstream-refresh/workarounds/."
+    fi
+    perl -pi -e 's/^- `DPF_VERSION=.*$/- `DPF_VERSION='"$tag"'/' "$doc" 2>/dev/null || true
 
     awk -v tag="$tag" -v train="$prefix" -v doc="$DPF_DOC" '
         /^# Custom .*development stack/ {
@@ -512,6 +588,7 @@ cmd_pr() {
         printf -- '- Source: NVIDIA/doca-platform `public-main` at `%s`\n' "$source"
         printf -- '- Tag: `%s`; registry `%s`\n' "$tag" "$DPF_REGISTRY"
         printf -- '- Workaround patches: `%s`\n' "$(jq -r '.patch_sha256 // ""' "$run_dir/run.json")"
+        [ -n "$workaround_note" ] && printf '\n%s\n' "$workaround_note"
         printf '\n### Images\n\n'
         if [ -s "$run_dir/published-image-inventory.json" ]; then
             jq -r '.[] | "- `\(.name)`: `\(.ref)` (`\(.digest // "")`)"' \
@@ -577,6 +654,7 @@ cmd_pr() {
             printf 'Source-built DPF development stack from `public-main` at `%s`.\n\n' "$source"
             printf '## Release\n\n- Tag: `%s`\n- Registry: `%s`\n- Workarounds: JSON installer overlay + dms-cli mlxconfig fallback (`%s`)\n\n' \
                 "$tag" "$DPF_REGISTRY" "$(jq -r '.patch_sha256 // ""' "$run_dir/run.json")"
+            [ -n "$workaround_note" ] && printf '%s\n\n' "$workaround_note"
             printf '## Verification\n\n'
             for check in focused-tests verify-images verify-charts release-check-airgap-bom; do
                 [ -f "$run_dir/$check.exit" ] && printf -- '- %s: exit %s\n' "$check" "$(cat "$run_dir/$check.exit")"
@@ -649,17 +727,31 @@ cmd_verify() {
 
     if [ "${DPF_SKIP_DOCKER_VERIFY:-false}" = true ]; then
         dpf_log WARN "verify: docker-dependent checks skipped (DPF_SKIP_DOCKER_VERIFY=true)"
+        jq '.verify_skipped = true' "$run_dir/run.json" >"$run_dir/run.json.tmp" &&
+            mv "$run_dir/run.json.tmp" "$run_dir/run.json"
         for name in focused-tests verify-images verify-charts release-check-airgap-bom; do
             printf '0\n' >"$run_dir/$name.exit"
         done
     else
         [ -n "$build_image" ] || dpf_die "verify: run.json has no build_image"
-        dpf_verify_step focused-tests docker run --rm -v "$wt:/src" -w /src "$build_image" \
+        dpf_verify_step focused-tests docker run --rm --platform linux/amd64 \
+            -v "$wt:/src" -w /src "$build_image" \
             go test ./internal/provisioning/hostagent/util/... || true
         dpf_verify_step verify-images python3 "$HERE/verify-images.py" \
             --run-dir "$run_dir" --worktree "$wt" --tag "$tag" --registry "$DPF_REGISTRY" || true
+        local mwt="$DPF_WORKTREES_ROOT/dpf-manifests"
+        if git -C "$DPF_OPENSHIFT_DPF" fetch -q upstream main >/dev/null 2>&1; then
+            if [ -e "$mwt" ]; then
+                git -C "$mwt" reset --hard -q upstream/main >/dev/null 2>&1 || true
+            else
+                git -C "$DPF_OPENSHIFT_DPF" worktree add --detach -q "$mwt" upstream/main >/dev/null 2>&1 || true
+            fi
+        fi
+        [ -d "$mwt" ] || mwt="$DPF_OPENSHIFT_DPF"
         dpf_verify_step verify-charts python3 "$HERE/verify-charts.py" \
-            --run-dir "$run_dir" --worktree "$wt" --openshift-dpf "$DPF_OPENSHIFT_DPF" --tag "$tag" || true
+            --run-dir "$run_dir" --worktree "$wt" --openshift-dpf "$mwt" --tag "$tag" || true
+        jq '.verify_skipped = false' "$run_dir/run.json" >"$run_dir/run.json.tmp" &&
+            mv "$run_dir/run.json.tmp" "$run_dir/run.json"
         dpf_verify_bom() {
             ( cd "$wt" && make -j1 REGISTRY="$DPF_REGISTRY" UPSTREAM_REGISTRY="$DPF_REGISTRY" \
                 TAG="$tag" release-check-airgap-bom )
@@ -698,6 +790,11 @@ cmd_report() {
     charts=$(jq -c '.charts // []' "$run_dir/run.json")
     cf=$(dpf_state_get "$DPF_STATE_FILE" consecutive_failures)
     [ -n "$cf" ] || cf=0
+    local prev_sha
+    prev_sha=$(dpf_state_get "$DPF_STATE_FILE" last_built_sha)
+    if [ -n "$prev_sha" ] && [ "$prev_sha" != "$sha" ]; then
+        cf=0
+    fi
     new_result=$result
     new_stage=$stage
     case "$result" in
@@ -756,8 +853,20 @@ cmd_cleanup() {
     if [ -d "$DPF_SOURCE_REPO/.git" ]; then
         for d in "$DPF_WORKTREES_ROOT"/dpf-daily-*; do
             [ -d "$d" ] || continue
+            case "$d" in
+                */dpf-daily-openshift-dpf-* | */dpf-manifests | */dpf-refresh-scripts) continue ;;
+            esac
             if [ -n "$(find "$d" -maxdepth 0 -mtime +14 2>/dev/null)" ]; then
                 git -C "$DPF_SOURCE_REPO" worktree remove --force "$d" >/dev/null 2>&1 || rm -rf "$d"
+                dpf_log INFO "cleanup: pruned worktree $d"
+            fi
+        done
+    fi
+    if [ -d "$DPF_OPENSHIFT_DPF/.git" ]; then
+        for d in "$DPF_WORKTREES_ROOT"/dpf-daily-openshift-dpf-* "$DPF_WORKTREES_ROOT"/dpf-manifests; do
+            [ -d "$d" ] || continue
+            if [ -n "$(find "$d" -maxdepth 0 -mtime +14 2>/dev/null)" ]; then
+                git -C "$DPF_OPENSHIFT_DPF" worktree remove --force "$d" >/dev/null 2>&1 || rm -rf "$d"
                 dpf_log INFO "cleanup: pruned worktree $d"
             fi
         done
@@ -765,12 +874,13 @@ cmd_cleanup() {
 }
 
 cmd_run() {
-    local dry=0 sha="" rebuild=0 run_dir
+    local dry=0 sha="" rebuild=0 patches="" run_dir rc=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --dry-run) dry=1; shift ;;
             --sha) sha=${2:-}; shift 2 ;;
             --rebuild) rebuild=1; shift ;;
+            --patches) patches=${2:-}; shift 2 ;;
             *) dpf_die "run: unknown flag $1" ;;
         esac
     done
@@ -795,27 +905,83 @@ cmd_run() {
             return 1
             ;;
     esac
-    if [ -n "$sha" ] && [ "$rebuild" = 1 ]; then
-        run_dir=$(cmd_prepare --sha "$sha" --rebuild) || return $?
-    elif [ -n "$sha" ]; then
-        run_dir=$(cmd_prepare --sha "$sha") || return $?
-    elif [ "$rebuild" = 1 ]; then
-        run_dir=$(cmd_prepare --rebuild) || return $?
-    else
-        run_dir=$(cmd_prepare) || return $?
+
+    [ -n "$sha" ] || sha=$(dpf_upstream_sha)
+    [ -n "$sha" ] || dpf_die "run: cannot resolve the upstream commit"
+    if [ -z "$patches" ]; then
+        patches=$(dpf_patches_from_rolling) || patches=""
     fi
-    cmd_build --run-dir "$run_dir" || return $?
-    cmd_verify --run-dir "$run_dir" || return $?
+    local patch_hash
+    patch_hash=$(dpf_patch_hash "${patches:-$HERE/workarounds}")
+
+    local existing
+    if existing=$(dpf_find_run_for_sha "$sha") &&
+        [ "$(jq -r '.patch_sha256 // ""' "$existing/run.json")" = "$patch_hash" ] &&
+        jq -e '.stages_done | index("prepare")' "$existing/run.json" >/dev/null 2>&1; then
+        run_dir=$existing
+        dpf_log INFO "run: resuming $run_dir"
+    else
+        if [ -n "$patches" ] && [ "$rebuild" = 1 ]; then
+            run_dir=$("$REFRESH" prepare --sha "$sha" --rebuild --patches "$patches") || rc=$?
+        elif [ -n "$patches" ]; then
+            run_dir=$("$REFRESH" prepare --sha "$sha" --patches "$patches") || rc=$?
+        elif [ "$rebuild" = 1 ]; then
+            run_dir=$("$REFRESH" prepare --sha "$sha" --rebuild) || rc=$?
+        else
+            run_dir=$("$REFRESH" prepare --sha "$sha") || rc=$?
+        fi
+        if [ "$rc" -ne 0 ]; then
+            existing=$(dpf_find_run_for_sha "$sha") || true
+            [ -n "$existing" ] && cmd_report --run-dir "$existing" >/dev/null 2>&1
+            return "$rc"
+        fi
+    fi
+
+    if ! jq -e '.stages_done | index("build")' "$run_dir/run.json" >/dev/null 2>&1; then
+        "$REFRESH" build --run-dir "$run_dir" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            cmd_report --run-dir "$run_dir" >/dev/null 2>&1
+            return "$rc"
+        fi
+    fi
+    if ! jq -e '.stages_done | index("verify")' "$run_dir/run.json" >/dev/null 2>&1; then
+        "$REFRESH" verify --run-dir "$run_dir" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            cmd_report --run-dir "$run_dir" >/dev/null 2>&1
+            return "$rc"
+        fi
+    fi
     if [ "$dry" = 1 ]; then
         jq '.result = "dry-run" | .stage = "verify"' "$run_dir/run.json" >"$run_dir/run.json.tmp" &&
             mv "$run_dir/run.json.tmp" "$run_dir/run.json"
         cmd_report --run-dir "$run_dir"
         return 0
     fi
-    cmd_publish --run-dir "$run_dir" || return $?
-    cmd_pr --run-dir "$run_dir" || return $?
+    if ! jq -e '.stages_done | index("publish")' "$run_dir/run.json" >/dev/null 2>&1; then
+        "$REFRESH" publish --run-dir "$run_dir" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            cmd_report --run-dir "$run_dir" >/dev/null 2>&1
+            return "$rc"
+        fi
+    fi
+    if ! jq -e '.stages_done | index("pr")' "$run_dir/run.json" >/dev/null 2>&1; then
+        local pr_patches=""
+        if [ "$(dpf_patch_hash "$run_dir/patches")" != "$(dpf_patch_hash "$HERE/workarounds")" ]; then
+            pr_patches=$run_dir/patches
+        fi
+        if [ -n "$pr_patches" ]; then
+            "$REFRESH" pr --run-dir "$run_dir" --patches "$pr_patches" || rc=$?
+        else
+            "$REFRESH" pr --run-dir "$run_dir" || rc=$?
+        fi
+        if [ "$rc" -ne 0 ]; then
+            cmd_report --run-dir "$run_dir" >/dev/null 2>&1
+            return "$rc"
+        fi
+    fi
     cmd_report --run-dir "$run_dir"
     cmd_cleanup --run-dir "$run_dir" || true
+    cmd_cleanup || true
 }
 
 cmd_seed_inputs() {
@@ -847,11 +1013,12 @@ cmd_seed_inputs() {
 }
 
 cmd_prepare() {
-    local sha="" rebuild=0
+    local sha="" rebuild=0 patches=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --sha) sha=${2:-}; shift 2 ;;
             --rebuild) rebuild=1; shift ;;
+            --patches) patches=${2:-}; shift 2 ;;
             *) dpf_die "prepare: unknown flag $1" ;;
         esac
     done
@@ -859,14 +1026,20 @@ cmd_prepare() {
     [ -d "$DPF_SOURCE_REPO/.git" ] || dpf_die "prepare: $DPF_SOURCE_REPO is not a git repository"
     git -C "$DPF_SOURCE_REPO" fetch -q "$DPF_UPSTREAM_REMOTE" "$DPF_UPSTREAM_BRANCH" >/dev/null 2>&1 ||
         dpf_die "prepare: fetch of $DPF_UPSTREAM_REMOTE/$DPF_UPSTREAM_BRANCH failed"
-    [ -n "$sha" ] || sha=$(git -C "$DPF_SOURCE_REPO" rev-parse FETCH_HEAD)
-    git -C "$DPF_SOURCE_REPO" cat-file -e "${sha}^{commit}" 2>/dev/null ||
+    [ -n "$sha" ] || sha=$(git -C "$DPF_SOURCE_REPO" rev-parse \
+        "refs/remotes/$DPF_UPSTREAM_REMOTE/$DPF_UPSTREAM_BRANCH")
+    sha=$(git -C "$DPF_SOURCE_REPO" rev-parse "${sha}^{commit}" 2>/dev/null) ||
         dpf_die "prepare: unknown commit $sha"
 
-    local sha12 patch_hash prefix previous_tag n tag run_dir worktree branch
+    local patch_dir="$HERE/workarounds"
+    if [ -n "$patches" ]; then
+        [ -d "$patches" ] || dpf_die "prepare: --patches $patches is not a directory"
+        patch_dir=$patches
+    fi
+    local sha12 patch_hash prefix previous_tag n tag run_dir worktree branch cdate
     sha12=${sha:0:12}
-    patch_hash=$(dpf_patch_hash "$HERE/workarounds")
-    [ -n "$patch_hash" ] || dpf_die "prepare: no workaround patches found"
+    patch_hash=$(dpf_patch_hash "$patch_dir")
+    [ -n "$patch_hash" ] || dpf_die "prepare: no workaround patches found in $patch_dir"
     n=$(dpf_next_n "$DPF_STATE_FILE" "$sha" "$patch_hash" "$rebuild")
     prefix=$(git -C "$DPF_SOURCE_REPO" ls-remote --tags "$DPF_UPSTREAM_REMOTE" 2>/dev/null | dpf_train_prefix)
     if [ -z "$prefix" ]; then
@@ -881,14 +1054,16 @@ cmd_prepare() {
     branch="build/dpf-daily-$sha12"
     mkdir -p "$run_dir" "$DPF_WORKTREES_ROOT"
     mkdir -p "$run_dir/patches"
-    cp "$HERE"/workarounds/*.patch "$run_dir/patches/" 2>/dev/null || true
+    if [ ! -e "$run_dir/patches/0001-hostdriver-jsonfix-overlay.patch" ]; then
+        cp "$patch_dir"/*.patch "$run_dir/patches/" 2>/dev/null || true
+    fi
 
     if [ -e "$worktree" ] && ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         rm -rf "$worktree"
     fi
     if [ -d "$worktree" ]; then
         git -C "$worktree" reset --hard -q && git -C "$worktree" clean -fdq
-        git -C "$worktree" checkout -q --detach "$sha"
+        git -C "$worktree" checkout -q --detach "$sha" || dpf_die "prepare: cannot check out $sha"
     elif git -C "$DPF_SOURCE_REPO" show-ref --verify --quiet "refs/heads/$branch"; then
         git -C "$DPF_SOURCE_REPO" worktree add -q "$worktree" "$branch" >/dev/null 2>&1 ||
             dpf_die "prepare: cannot add worktree $worktree"
@@ -897,14 +1072,15 @@ cmd_prepare() {
         git -C "$DPF_SOURCE_REPO" worktree add -q -b "$branch" "$worktree" "$sha" >/dev/null 2>&1 ||
             dpf_die "prepare: cannot create worktree $worktree"
     fi
+    [ "$(git -C "$worktree" rev-parse HEAD)" = "$sha" ] ||
+        dpf_die "prepare: worktree $worktree is not based on $sha"
 
     local p
-    for p in "$HERE"/workarounds/*.patch; do
+    for p in "$patch_dir"/*.patch; do
         if ! git -C "$worktree" apply --3way "$p" >/dev/null 2>&1; then
-            git -C "$worktree" reset --hard -q "$sha" && git -C "$worktree" clean -fdq
             dpf_write_run_json "$run_dir" "$sha" "$sha12" "$tag" "$prefix" "$n" "$patch_hash" \
                 "$worktree" needs-adaptation prepare
-            dpf_log ERROR "prepare: patch conflict in $(basename "$p"); worktree kept at $worktree"
+            dpf_log ERROR "prepare: patch conflict in $(basename "$p"); conflict markers kept in $worktree"
             exit 2
         fi
     done
@@ -920,6 +1096,8 @@ cmd_prepare() {
     [ "$h1" = "$DPF_DOCA_INSTALLER_SHA256" ] || dpf_die "prepare: doca-installer hash mismatch ($h1)"
     [ "$h2" = "$DPF_DEPLOYMENT_TOOL_SHA256" ] || dpf_die "prepare: dpu-deployment-tool hash mismatch ($h2)"
 
+    cdate=$(git -C "$DPF_SOURCE_REPO" show -s --format=%cI "$sha")
+    export GIT_AUTHOR_DATE="$cdate" GIT_COMMITTER_DATE="$cdate"
     git -C "$worktree" add -A
     git -C "$worktree" -c commit.gpgsign=false commit -q --no-gpg-sign \
         -m "build: apply jsonfix workarounds to public-main $sha12" ||
