@@ -145,6 +145,79 @@ test_state_write_atomic() {
     return 0
 }
 
+# --- Task 9: orchestration -------------------------------------------------
+
+test_lock_busy_and_stale() {
+    local t="$TMP/lock"
+    mkdir -p "$t/state/.lock"
+    printf '%s\n' "$$" >"$t/state/.lock/pid"
+    ( DPF_RUN_ROOT="$t" bash -c '. "$1"; dpf_lock_acquire' _ "$ROOT/lib.sh" )
+    assert_rc 1 $? "live lock blocks" || return 1
+    printf '999999\n' >"$t/state/.lock/pid"
+    ( DPF_RUN_ROOT="$t" bash -c '. "$1"; dpf_lock_acquire' _ "$ROOT/lib.sh" )
+    assert_rc 0 $? "stale lock taken over" || return 1
+    [ -f "$t/state/.lock/pid" ] || { fail "lock pid missing after takeover"; return 1; }
+    rm -rf "$t/state/.lock"
+}
+
+test_cleanup_keeps_metadata() {
+    local t="$TMP/cleanup" run="$TMP/cleanup/art/dpf-daily-x"
+    mkdir -p "$run/images"
+    jq -n '{result:"ok",stages_done:["prepare","build","verify","publish"]}' >"$run/run.json"
+    printf 'oci\n' >"$run/images/keepalived.oci.tar"
+    printf '[]\n' >"$run/local-image-inventory.json"
+    DPF_ARTIFACTS_ROOT="$t/art" bash "$ROOT/refresh.sh" cleanup --run-dir "$run" >/dev/null 2>&1 || {
+        fail "cleanup rc"
+        return 1
+    }
+    [ ! -e "$run/images/keepalived.oci.tar" ] || { fail "archive not removed"; return 1; }
+    [ -f "$run/local-image-inventory.json" ] || { fail "metadata removed"; return 1; }
+}
+
+test_failure_writes_consecutive_failures() {
+    local run="$TMP/report-run" st="$TMP/report-state.json" wt="$TMP/report-wt"
+    mkdir -p "$run"
+    make_run_dir "$run" v30.0.0-main.aaaabbbbcccc.jsonfix.1 "$wt"
+    jq '.result = "failed" | .stage = "build"' "$run/run.json" >"$run/t" && mv "$run/t" "$run/run.json"
+    DPF_STATE_FILE="$st" bash "$ROOT/refresh.sh" report --run-dir "$run" >/dev/null 2>&1
+    assert_eq 1 "$(jq -r .consecutive_failures "$st")" "first failure" || return 1
+    DPF_STATE_FILE="$st" bash "$ROOT/refresh.sh" report --run-dir "$run" >/dev/null 2>&1
+    assert_eq 2 "$(jq -r .consecutive_failures "$st")" "second failure" || return 1
+    jq '.result = "ok" | .stage = "pr" | .pr_url = "https://x/1"' "$run/run.json" >"$run/t" && mv "$run/t" "$run/run.json"
+    DPF_STATE_FILE="$st" bash "$ROOT/refresh.sh" report --run-dir "$run" >/dev/null 2>&1
+    assert_eq 0 "$(jq -r .consecutive_failures "$st")" "success resets" || return 1
+    assert_eq success "$(jq -r .result "$st")" "success recorded" || return 1
+}
+
+test_dry_run_stops_after_verify() {
+    local repo t
+    repo=$(seed_clone) || { echo "SKIP dry-run: no local doca-platform clone" >&2; return 0; }
+    t="$TMP/run-dry"
+    mkdir -p "$t"
+    seed_inputs "$t/inputs"
+    input_hashes "$t/inputs"
+    : >"$t/gh.log"
+    : >"$t/skopeo.log"
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_GH_LOG="$t/gh.log" FAKE_SKOPEO_LOG="$t/skopeo.log" \
+        DPF_RUN_ROOT="$t" DPF_SOURCE_REPO="$repo" DPF_INPUTS_DIR="$t/inputs" \
+        DPF_DOCA_INSTALLER_SHA256="$H1" DPF_DEPLOYMENT_TOOL_SHA256="$H2" \
+        DPF_SKIP_PREFLIGHT=true DPF_SKIP_DOCKER_VERIFY=true DPF_SKIP_IMAGE_RESOLVE=true \
+        bash "$ROOT/refresh.sh" run --dry-run >/dev/null 2>"$t/err" || {
+        fail "dry-run rc: $(tail -3 "$t/err")"
+        return 1
+    }
+    assert_eq dry-run "$(jq -r .result "$t/state/dpf-daily.json")" "dry-run state" || return 1
+    [ ! -e "$t/state/.lock" ] || { fail "lock not released"; return 1; }
+    if grep -q 'copy ' "$t/skopeo.log"; then
+        fail "publish ran during dry-run"
+        return 1
+    fi
+    if grep -q 'pr ' "$t/gh.log"; then
+        fail "pr ran during dry-run"
+        return 1
+    fi
+}
+
 REG=quay.io/itsoiref
 
 # --- Task 7: publish -------------------------------------------------------
@@ -700,6 +773,10 @@ test_pr_carries_adapted_patches() {
 
 run_test test_pr_carries_adapted_patches
 run_test test_pr_creates_draft_and_limits_paths
+run_test test_lock_busy_and_stale
+run_test test_cleanup_keeps_metadata
+run_test test_failure_writes_consecutive_failures
+run_test test_dry_run_stops_after_verify
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]

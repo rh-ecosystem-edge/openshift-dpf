@@ -676,6 +676,148 @@ cmd_verify() {
         "$run_dir/run.json" >"$run_dir/run.json.tmp" && mv "$run_dir/run.json.tmp" "$run_dir/run.json"
 }
 
+cmd_report() {
+    local run_dir=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --run-dir) run_dir=${2:-}; shift 2 ;;
+            *) dpf_die "report: unknown flag $1" ;;
+        esac
+    done
+    [ -n "$run_dir" ] || run_dir=$(dpf_latest_run_dir) || dpf_die "report: no run directory"
+    local sha sha12 tag n patch result stage pr_url cf images charts new_result new_stage
+    sha=$(jq -r .sha "$run_dir/run.json")
+    sha12=$(jq -r .sha12 "$run_dir/run.json")
+    tag=$(jq -r .tag "$run_dir/run.json")
+    n=$(jq -r .n "$run_dir/run.json")
+    patch=$(jq -r '.patch_sha256 // ""' "$run_dir/run.json")
+    result=$(jq -r .result "$run_dir/run.json")
+    stage=$(jq -r .stage "$run_dir/run.json")
+    pr_url=$(jq -r '.pr_url // ""' "$run_dir/run.json")
+    images=$(jq -c '.images // []' "$run_dir/run.json")
+    charts=$(jq -c '.charts // []' "$run_dir/run.json")
+    cf=$(dpf_state_get "$DPF_STATE_FILE" consecutive_failures)
+    [ -n "$cf" ] || cf=0
+    new_result=$result
+    new_stage=$stage
+    case "$result" in
+        ok)
+            if [ "$stage" = pr ] || [ "$stage" = publish ]; then
+                new_result=success
+                new_stage=report
+                cf=0
+            fi
+            ;;
+        failed | needs-adaptation)
+            new_result=failed
+            cf=$((cf + 1))
+            ;;
+        dry-run) new_result='dry-run' ;;
+    esac
+    jq -n --arg sha "$sha" --arg sha12 "$sha12" --arg tag "$tag" --argjson n "$n" \
+        --arg patch "$patch" --arg result "$new_result" --arg stage "$new_stage" \
+        --arg pr "$pr_url" --argjson images "$images" --argjson charts "$charts" \
+        --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson cf "$cf" \
+        '{last_built_sha:$sha, sha12:$sha12, tag:$tag, n:$n, patch_sha256:$patch,
+          result:$result, stage:$stage, pr_url:$pr, images:$images, charts:$charts,
+          last_run_at:$now, consecutive_failures:$cf,
+          built_at:(if $result == "success" then $now else "" end)}' \
+        >"$DPF_STATE_FILE.tmp" && mv "$DPF_STATE_FILE.tmp" "$DPF_STATE_FILE"
+    printf 'RESULT %s tag=%s sha=%s pr=%s failures=%s\n' \
+        "$new_result" "$tag" "$sha12" "${pr_url:-none}" "$cf"
+}
+
+cmd_cleanup() {
+    local run_dir="" d
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --run-dir) run_dir=${2:-}; shift 2 ;;
+            *) dpf_die "cleanup: unknown flag $1" ;;
+        esac
+    done
+    if [ -n "$run_dir" ]; then
+        if [ "$(jq -r .result "$run_dir/run.json" 2>/dev/null)" = ok ] &&
+            jq -e '.stages_done | index("publish")' "$run_dir/run.json" >/dev/null 2>&1; then
+            rm -f "$run_dir"/images/*.oci.tar
+            dpf_log INFO "cleanup: removed published OCI archives from $run_dir"
+        else
+            dpf_log WARN "cleanup: $run_dir is not a verified publish; keeping archives"
+        fi
+        return 0
+    fi
+    # Prune runs older than 14 days and their source worktrees.
+    for d in "$DPF_ARTIFACTS_ROOT"/dpf-daily-*; do
+        [ -d "$d" ] || continue
+        if [ -n "$(find "$d" -maxdepth 0 -mtime +14 2>/dev/null)" ]; then
+            rm -rf "$d"
+            dpf_log INFO "cleanup: pruned $d"
+        fi
+    done
+    if [ -d "$DPF_SOURCE_REPO/.git" ]; then
+        for d in "$DPF_WORKTREES_ROOT"/dpf-daily-*; do
+            [ -d "$d" ] || continue
+            if [ -n "$(find "$d" -maxdepth 0 -mtime +14 2>/dev/null)" ]; then
+                git -C "$DPF_SOURCE_REPO" worktree remove --force "$d" >/dev/null 2>&1 || rm -rf "$d"
+                dpf_log INFO "cleanup: pruned worktree $d"
+            fi
+        done
+    fi
+}
+
+cmd_run() {
+    local dry=0 sha="" rebuild=0 run_dir
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --dry-run) dry=1; shift ;;
+            --sha) sha=${2:-}; shift 2 ;;
+            --rebuild) rebuild=1; shift ;;
+            *) dpf_die "run: unknown flag $1" ;;
+        esac
+    done
+    mkdir -p "$DPF_RUN_ROOT/state"
+    if ! dpf_lock_acquire; then
+        printf 'BUSY\n'
+        return 0
+    fi
+    trap 'dpf_lock_release' EXIT
+    local out
+    out=$(cmd_check) || {
+        printf '%s\n' "$out"
+        return 1
+    }
+    case "$out" in
+        SKIP*)
+            printf '%s\n' "$out"
+            return 0
+            ;;
+        ERROR*)
+            printf '%s\n' "$out"
+            return 1
+            ;;
+    esac
+    if [ -n "$sha" ] && [ "$rebuild" = 1 ]; then
+        run_dir=$(cmd_prepare --sha "$sha" --rebuild) || return $?
+    elif [ -n "$sha" ]; then
+        run_dir=$(cmd_prepare --sha "$sha") || return $?
+    elif [ "$rebuild" = 1 ]; then
+        run_dir=$(cmd_prepare --rebuild) || return $?
+    else
+        run_dir=$(cmd_prepare) || return $?
+    fi
+    cmd_build --run-dir "$run_dir" || return $?
+    cmd_verify --run-dir "$run_dir" || return $?
+    if [ "$dry" = 1 ]; then
+        jq '.result = "dry-run" | .stage = "verify"' "$run_dir/run.json" >"$run_dir/run.json.tmp" &&
+            mv "$run_dir/run.json.tmp" "$run_dir/run.json"
+        cmd_report --run-dir "$run_dir"
+        return 0
+    fi
+    cmd_publish --run-dir "$run_dir" || return $?
+    cmd_pr --run-dir "$run_dir" || return $?
+    cmd_report --run-dir "$run_dir"
+    cmd_cleanup --run-dir "$run_dir" || true
+}
+
 cmd_seed_inputs() {
     local from=""
     while [ "$#" -gt 0 ]; do

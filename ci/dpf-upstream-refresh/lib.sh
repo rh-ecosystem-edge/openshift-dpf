@@ -109,6 +109,32 @@ dpf_should_skip() { # state_file sha patch_hash
     return 1
 }
 
+dpf_lock_dir() {
+    printf '%s/state/.lock\n' "$DPF_RUN_ROOT"
+}
+
+dpf_lock_acquire() {
+    local lock pid
+    lock=$(dpf_lock_dir)
+    mkdir -p "$(dirname "$lock")"
+    if mkdir "$lock" 2>/dev/null; then
+        printf '%s\n' "$$" >"$lock/pid"
+        return 0
+    fi
+    pid=$(cat "$lock/pid" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        return 1
+    fi
+    rm -rf "$lock"
+    mkdir "$lock" 2>/dev/null || return 1
+    printf '%s\n' "$$" >"$lock/pid"
+    return 0
+}
+
+dpf_lock_release() {
+    rm -rf "$(dpf_lock_dir)"
+}
+
 dpf_preflight() {
     local free_gb
     dpf_require_cmd docker skopeo helm gh jq python3
