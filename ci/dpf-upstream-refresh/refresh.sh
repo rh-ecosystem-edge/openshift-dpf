@@ -125,6 +125,38 @@ dpf_release_prep() { # worktree run_dir tag sha12
     return 0
 }
 
+cmd_check() {
+    local sha old ph out
+    dpf_require_cmd git jq
+    if [ "${DPF_SKIP_PREFLIGHT:-false}" != true ]; then
+        if ! dpf_preflight; then
+            printf 'ERROR preflight failed\n'
+            return 1
+        fi
+    fi
+    if [ ! -d "$DPF_SOURCE_REPO/.git" ]; then
+        printf 'ERROR %s is not a git repository\n' "$DPF_SOURCE_REPO"
+        return 1
+    fi
+    if ! git -C "$DPF_SOURCE_REPO" fetch -q "$DPF_UPSTREAM_REMOTE" "$DPF_UPSTREAM_BRANCH" >/dev/null 2>&1; then
+        printf 'ERROR cannot fetch %s/%s\n' "$DPF_UPSTREAM_REMOTE" "$DPF_UPSTREAM_BRANCH"
+        return 1
+    fi
+    sha=$(git -C "$DPF_SOURCE_REPO" rev-parse FETCH_HEAD)
+    ph=$(dpf_patch_hash "$HERE/workarounds")
+    if out=$(dpf_should_skip "$DPF_STATE_FILE" "$sha" "$ph"); then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    old=$(dpf_state_get "$DPF_STATE_FILE" last_built_sha)
+    if [ -n "$old" ]; then
+        old=${old:0:12}
+    else
+        old=none
+    fi
+    printf 'NEW %s (previous %s)\n' "${sha:0:12}" "$old"
+}
+
 cmd_seed_inputs() {
     local from=""
     while [ "$#" -gt 0 ]; do

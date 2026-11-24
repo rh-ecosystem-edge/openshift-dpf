@@ -145,6 +145,42 @@ test_state_write_atomic() {
     return 0
 }
 
+# --- Task 4: check ---------------------------------------------------------
+
+make_git_repo() { # dir
+    mkdir -p "$1"
+    git -C "$1" init -q -b public-main || return 1
+    printf 'one\n' >"$1/file.txt"
+    git -C "$1" add file.txt
+    git -C "$1" -c user.email=t@t -c user.name=t commit -qm one
+}
+
+test_check_skip_and_new() {
+    local src="$TMP/check-src" repo="$TMP/check-repo" st="$TMP/check-state.json" out rc sha ph
+    make_git_repo "$src" || { fail "init src"; return 1; }
+    git clone -q "$src" "$repo" || { fail "clone"; return 1; }
+    sha=$(git -C "$src" rev-parse public-main)
+    ph=$(dpf_patch_hash "$ROOT/workarounds")
+    dpf_state_write "$st" "{\"last_built_sha\":\"$sha\",\"tag\":\"v30.0.0-main.${sha:0:12}.jsonfix.1\",\"n\":1,\"patch_sha256\":\"$ph\",\"result\":\"success\",\"stage\":\"report\"}"
+    out=$(DPF_SOURCE_REPO="$repo" DPF_UPSTREAM_REMOTE=origin DPF_UPSTREAM_BRANCH=public-main \
+        DPF_STATE_FILE="$st" DPF_SKIP_PREFLIGHT=true bash "$ROOT/refresh.sh" check)
+    rc=$?
+    assert_rc 0 "$rc" "skip rc" || return 1
+    case "$out" in SKIP\ no\ new\ commits:*) ;; *) fail "expected SKIP, got: $out"; return 1 ;; esac
+    printf 'two\n' >"$src/file.txt"
+    git -C "$src" -c user.email=t@t -c user.name=t commit -qam two
+    out=$(DPF_SOURCE_REPO="$repo" DPF_UPSTREAM_REMOTE=origin DPF_UPSTREAM_BRANCH=public-main \
+        DPF_STATE_FILE="$st" DPF_SKIP_PREFLIGHT=true bash "$ROOT/refresh.sh" check)
+    rc=$?
+    assert_rc 0 "$rc" "new rc" || return 1
+    case "$out" in NEW\ *) ;; *) fail "expected NEW, got: $out"; return 1 ;; esac
+    out=$(DPF_SOURCE_REPO="$TMP/nope" DPF_SKIP_PREFLIGHT=true DPF_STATE_FILE="$st" \
+        bash "$ROOT/refresh.sh" check 2>&1)
+    rc=$?
+    assert_rc 1 "$rc" "error rc" || return 1
+    case "$out" in ERROR*) ;; *) fail "expected ERROR, got: $out"; return 1 ;; esac
+}
+
 # --- Task 2: prepare / seed-inputs -----------------------------------------
 
 seed_clone() { # prints a fresh shared clone path
@@ -329,6 +365,7 @@ run_test test_prepare_conflict_rc
 run_test test_prepare_pins_sha
 run_test test_release_prep_allowlist
 run_test test_release_prep_rejects_extra_files
+run_test test_check_skip_and_new
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]
