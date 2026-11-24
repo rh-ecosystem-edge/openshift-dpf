@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Test double for gh: logs argv and returns canned PR data.
+set -u
+log=${FAKE_GH_LOG:-}
+if [ -n "$log" ]; then
+    printf '%s\n' "$*" >>"$log"
+fi
+case "${1:-} ${2:-}" in
+    "pr list")
+        [ -n "${FAKE_GH_PR_NUMBER:-}" ] && printf '%s\n' "$FAKE_GH_PR_NUMBER"
+        exit 0
+        ;;
+    "pr create")
+        printf 'https://example.test/pr/1\n'
+        exit 0
+        ;;
+    "pr view")
+        [ -n "${FAKE_GH_PR_NUMBER:-}" ] && printf 'https://example.test/pr/%s\n' "$FAKE_GH_PR_NUMBER" ||
+            printf 'https://example.test/pr/1\n'
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac

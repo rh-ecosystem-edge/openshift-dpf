@@ -269,6 +269,122 @@ test_verify_stage_skip_seam() {
     [ -f "$run/verify-images.exit" ] || { fail "exit file missing"; return 1; }
 }
 
+# --- Task 8: pr ------------------------------------------------------------
+
+pr_fixture() { # dir
+    local t=$1
+    mkdir -p "$t"
+    git init -q --bare "$t/origin.git"
+    git init -q --bare "$t/upstream.git"
+    git init -q -b main "$t/work"
+    mkdir -p "$t/work/ci" "$t/work/docs"
+    cat >"$t/work/ci/env.defaults" <<'EOF'
+# Custom 26.11 development stack (AMD64 hosts); see docs/dpf-26.11-development-stack.md.
+DPF_VERSION=${DPF_VERSION:-v26.11.0-main.d83dfab.jsonfix.3}
+OTHER_SETTING=1
+EOF
+    cat >"$t/work/docs/dpf-development-stack.md" <<'EOF'
+# DPF development stack
+
+Hand-written prose that must survive.
+
+<!-- BEGIN dpf-refresh:generated -->
+old block
+<!-- END dpf-refresh:generated -->
+EOF
+    git -C "$t/work" add -A
+    git -C "$t/work" -c user.email=t@t -c user.name=t commit -qm init
+    git -C "$t/work" remote add origin "$t/origin.git"
+    git -C "$t/work" remote add upstream "$t/upstream.git"
+    git -C "$t/work" push -q origin main
+    git -C "$t/work" push -q upstream main
+    git -C "$t/work" fetch -q upstream
+}
+
+pr_run_dir() { # dir
+    local run=$1 tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1
+    mkdir -p "$run"
+    make_run_dir "$run" "$tag" "$TMP/pr-src-wt"
+    jq -n --arg r "quay.io/itsoiref/dpf-keepalived:$tag" \
+        '[{target:"keepalived",name:"dpf-keepalived",ref:$r,digest:"sha256:aaa",archive_sha256:"x"}]' \
+        >"$run/published-image-inventory.json"
+    printf '[]\n' >"$run/published-chart-inventory.json"
+}
+
+run_pr() { # fixture run [pr_number]
+    local t=$1 run=$2 number=${3:-}
+    : >"$t/gh.log"
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_GH_LOG="$t/gh.log" FAKE_GH_PR_NUMBER="$number" \
+        DPF_OPENSHIFT_DPF="$t/work" DPF_WORKTREES_ROOT="$t/wt" DPF_PUSH_REMOTE=origin \
+        bash "$ROOT/refresh.sh" pr --run-dir "$run" 2>"$t/err"
+}
+
+test_pr_env_rewrite() {
+    local t="$TMP/pr-env" run="$TMP/pr-env-run" tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1
+    pr_fixture "$t"
+    pr_run_dir "$run"
+    run_pr "$t" "$run" >/dev/null || { fail "pr rc: $(tail -2 "$t/err")"; return 1; }
+    local wt
+    wt=$(jq -r .pr_worktree "$run/run.json")
+    grep -q "DPF_VERSION=\${DPF_VERSION:-$tag}" "$wt/ci/env.defaults" ||
+        { fail "DPF_VERSION not rewritten"; return 1; }
+    grep -q '^# Custom v30.0.0 development stack' "$wt/ci/env.defaults" ||
+        { fail "comment not rewritten"; return 1; }
+    grep -q 'docs/dpf-development-stack.md' "$wt/ci/env.defaults" ||
+        { fail "doc link missing"; return 1; }
+    grep -q 'OTHER_SETTING=1' "$wt/ci/env.defaults" || { fail "unrelated line lost"; return 1; }
+}
+
+test_pr_doc_block_replaced() {
+    local t="$TMP/pr-doc" run="$TMP/pr-doc-run" tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1
+    pr_fixture "$t"
+    pr_run_dir "$run"
+    run_pr "$t" "$run" >/dev/null || { fail "pr rc: $(tail -2 "$t/err")"; return 1; }
+    local wt doc
+    wt=$(jq -r .pr_worktree "$run/run.json")
+    doc="$wt/docs/dpf-development-stack.md"
+    grep -q 'Hand-written prose that must survive.' "$doc" || { fail "prose lost"; return 1; }
+    if grep -q 'old block' "$doc"; then
+        fail "old block survived"
+        return 1
+    fi
+    grep -q "$tag" "$doc" || { fail "tag missing from block"; return 1; }
+}
+
+test_pr_updates_existing() {
+    local t="$TMP/pr-edit" run="$TMP/pr-edit-run"
+    pr_fixture "$t"
+    pr_run_dir "$run"
+    run_pr "$t" "$run" 42 >/dev/null || { fail "pr rc: $(tail -2 "$t/err")"; return 1; }
+    grep -q 'pr edit 42' "$t/gh.log" || { fail "gh pr edit not called: $(cat "$t/gh.log")"; return 1; }
+    if grep -q 'pr create' "$t/gh.log"; then
+        fail "gh pr create called despite existing PR"
+        return 1
+    fi
+}
+
+test_pr_creates_draft_and_limits_paths() {
+    local t="$TMP/pr-create" run="$TMP/pr-create-run" tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1
+    pr_fixture "$t"
+    pr_run_dir "$run"
+    run_pr "$t" "$run" >/dev/null || { fail "pr rc: $(tail -2 "$t/err")"; return 1; }
+    grep -q 'pr create' "$t/gh.log" || { fail "gh pr create not called"; return 1; }
+    grep -q -- '--draft' "$t/gh.log" || { fail "PR not draft"; return 1; }
+    local wt changed count
+    wt=$(jq -r .pr_worktree "$run/run.json")
+    changed=$(git -C "$wt" show --name-only --format= HEAD)
+    count=$(printf '%s\n' "$changed" | grep -c .)
+    assert_eq 2 "$count" "exactly two files changed" || return 1
+    case "$changed" in
+        *"ci/env.defaults"*) ;;
+        *) fail "env.defaults not changed"; return 1 ;;
+    esac
+    git -C "$t/work" branch --list "$(jq -r .branch "$run/run.json")" >/dev/null 2>&1 || true
+    git -C "$t/origin.git" rev-parse --verify "refs/heads/dpf/upstream-refresh" >/dev/null 2>&1 ||
+        { fail "branch not pushed to origin"; return 1; }
+    assert_eq "https://example.test/pr/1" "$(jq -r .pr_url "$run/run.json")" "pr_url recorded" || return 1
+}
+
 # --- Task 5: build ---------------------------------------------------------
 
 make_run_dir() { # dir tag worktree
@@ -560,6 +676,30 @@ run_test test_verify_stage_skip_seam
 run_test test_publish_conflict_aborts_first
 run_test test_publish_skips_identical
 run_test test_alias_failure_is_warning
+run_test test_pr_env_rewrite
+run_test test_pr_doc_block_replaced
+run_test test_pr_updates_existing
+test_pr_carries_adapted_patches() {
+    local t="$TMP/pr-patch" run="$TMP/pr-patch-run" wt changed count
+    pr_fixture "$t"
+    pr_run_dir "$run"
+    mkdir -p "$run/patches"
+    printf 'adapted\n' >"$run/patches/0001-hostdriver-jsonfix-overlay.patch"
+    : >"$t/gh.log"
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_GH_LOG="$t/gh.log" \
+        DPF_OPENSHIFT_DPF="$t/work" DPF_WORKTREES_ROOT="$t/wt" DPF_PUSH_REMOTE=origin \
+        bash "$ROOT/refresh.sh" pr --run-dir "$run" --patches "$run/patches" >/dev/null 2>"$t/err" || {
+        fail "pr rc: $(tail -2 "$t/err")"
+        return 1
+    }
+    wt=$(jq -r .pr_worktree "$run/run.json")
+    changed=$(git -C "$wt" show --name-only --format= HEAD)
+    count=$(printf '%s\n' "$changed" | grep -c .)
+    assert_eq 3 "$count" "pin, doc and patch changed" || return 1
+}
+
+run_test test_pr_carries_adapted_patches
+run_test test_pr_creates_draft_and_limits_paths
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]

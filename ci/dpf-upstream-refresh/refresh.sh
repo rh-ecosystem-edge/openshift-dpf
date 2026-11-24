@@ -451,6 +451,173 @@ cmd_publish() {
     dpf_log INFO "publish: immutable tags and aliases are in place"
 }
 
+cmd_pr() {
+    local run_dir="" body="" patches=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --run-dir) run_dir=${2:-}; shift 2 ;;
+            --body) body=${2:-}; shift 2 ;;
+            --patches) patches=${2:-}; shift 2 ;;
+            *) dpf_die "pr: unknown flag $1" ;;
+        esac
+    done
+    [ -n "$run_dir" ] || run_dir=$(dpf_latest_run_dir) || dpf_die "pr: no run directory"
+    dpf_require_cmd git gh jq
+    local sha12 tag prefix source repo_wt doc block title
+    sha12=$(jq -r .sha12 "$run_dir/run.json")
+    tag=$(jq -r .tag "$run_dir/run.json")
+    prefix=$(jq -r .prefix "$run_dir/run.json")
+    source=$(jq -r '.sha // ""' "$run_dir/run.json")
+    [ -e "$DPF_OPENSHIFT_DPF/.git" ] || dpf_die "pr: $DPF_OPENSHIFT_DPF is not a git repository"
+    git -C "$DPF_OPENSHIFT_DPF" fetch -q upstream main ||
+        dpf_die "pr: cannot fetch upstream/main in $DPF_OPENSHIFT_DPF"
+
+    repo_wt="$DPF_WORKTREES_ROOT/dpf-daily-openshift-dpf-$sha12"
+    mkdir -p "$DPF_WORKTREES_ROOT"
+    if [ -e "$repo_wt" ]; then
+        git -C "$repo_wt" reset --hard -q upstream/main && git -C "$repo_wt" clean -fdq
+    else
+        git -C "$DPF_OPENSHIFT_DPF" worktree add --detach -q "$repo_wt" upstream/main >/dev/null 2>&1 ||
+            dpf_die "pr: cannot create worktree $repo_wt"
+    fi
+    [ -f "$repo_wt/$DPF_ENV_DEFAULTS" ] || dpf_die "pr: $DPF_ENV_DEFAULTS missing in the worktree"
+    if [ -n "$patches" ]; then
+        [ -d "$patches" ] || dpf_die "pr: --patches $patches is not a directory"
+        mkdir -p "$repo_wt/ci/dpf-upstream-refresh/workarounds"
+        cp "$patches"/*.patch "$repo_wt/ci/dpf-upstream-refresh/workarounds/" 2>/dev/null ||
+            dpf_die "pr: no patches in $patches"
+    fi
+    doc="$repo_wt/$DPF_DOC"
+    [ -f "$doc" ] || dpf_die "pr: $DPF_DOC missing; the doc rename must land first"
+
+    awk -v tag="$tag" -v train="$prefix" -v doc="$DPF_DOC" '
+        /^# Custom .*development stack/ {
+            print "# Custom " train " development stack (AMD64 hosts); see " doc
+            next
+        }
+        /^DPF_VERSION=/ { print "DPF_VERSION=${DPF_VERSION:-" tag "}"; next }
+        { print }
+    ' "$repo_wt/$DPF_ENV_DEFAULTS" >"$run_dir/.env.defaults.new" &&
+        mv "$run_dir/.env.defaults.new" "$repo_wt/$DPF_ENV_DEFAULTS"
+
+    if ! grep -q '<!-- BEGIN dpf-refresh:generated -->' "$doc" ||
+        ! grep -q '<!-- END dpf-refresh:generated -->' "$doc"; then
+        dpf_fail_run "$run_dir" pr
+        dpf_log ERROR "pr: $DPF_DOC has no generated-block markers"
+        exit 8
+    fi
+    block="$run_dir/doc-block.md"
+    {
+        printf '## Release `%s`\n\n' "$tag"
+        printf -- '- Source: NVIDIA/doca-platform `public-main` at `%s`\n' "$source"
+        printf -- '- Tag: `%s`; registry `%s`\n' "$tag" "$DPF_REGISTRY"
+        printf -- '- Workaround patches: `%s`\n' "$(jq -r '.patch_sha256 // ""' "$run_dir/run.json")"
+        printf '\n### Images\n\n'
+        if [ -s "$run_dir/published-image-inventory.json" ]; then
+            jq -r '.[] | "- `\(.name)`: `\(.ref)` (`\(.digest // "")`)"' \
+                "$run_dir/published-image-inventory.json" | sed 's/`)$/`/'
+        fi
+        printf '\n### Charts\n\n'
+        if [ -s "$run_dir/published-chart-inventory.json" ]; then
+            jq -r '.[] | "- `\(.name)`: `oci://'"$DPF_REGISTRY"'/\(.name):\(.version)`"' \
+                "$run_dir/published-chart-inventory.json"
+        fi
+        printf '\n### Verification\n\n'
+        for check in focused-tests verify-images verify-charts release-check-airgap-bom; do
+            if [ -f "$run_dir/$check.exit" ]; then
+                printf -- '- %s: exit %s\n' "$check" "$(cat "$run_dir/$check.exit")"
+            fi
+        done
+    } >"$block"
+    awk -v blockfile="$block" '
+        /<!-- BEGIN dpf-refresh:generated -->/ {
+            print
+            while ((getline line < blockfile) > 0) print line
+            close(blockfile)
+            skip = 1
+            next
+        }
+        /<!-- END dpf-refresh:generated -->/ { skip = 0 }
+        !skip { print }
+    ' "$doc" >"$run_dir/.doc.new" && mv "$run_dir/.doc.new" "$doc"
+
+    git -C "$repo_wt" add -A
+    local changed f bad=0
+    changed=$(git -C "$repo_wt" diff --cached --name-only)
+    for f in $changed; do
+        case "$f" in
+            "$DPF_ENV_DEFAULTS" | "$DPF_DOC") ;;
+            ci/dpf-upstream-refresh/workarounds/*.patch) ;;
+            *) bad=1; dpf_log ERROR "pr: refusing unexpected path: $f" ;;
+        esac
+    done
+    if [ "$bad" = 1 ]; then
+        git -C "$repo_wt" reset --hard -q upstream/main && git -C "$repo_wt" clean -fdq
+        dpf_fail_run "$run_dir" pr
+        exit 8
+    fi
+    title="DPF development stack: public-main $sha12 ($tag)"
+    if ! git -C "$repo_wt" -c commit.gpgsign=false commit -q --no-gpg-sign \
+        -m "$title"; then
+        dpf_fail_run "$run_dir" pr
+        dpf_log ERROR "pr: nothing to commit in $repo_wt"
+        exit 7
+    fi
+    if ! git -C "$repo_wt" push --force "$DPF_PUSH_REMOTE" "HEAD:refs/heads/$DPF_PR_BRANCH" \
+        >"$run_dir/pr-push.log" 2>&1; then
+        dpf_fail_run "$run_dir" pr
+        dpf_log ERROR "pr: push failed; see $run_dir/pr-push.log"
+        exit 7
+    fi
+
+    if [ -z "$body" ]; then
+        body="$run_dir/pr-body.md"
+        {
+            printf '## Summary\n\n'
+            printf 'Source-built DPF development stack from `public-main` at `%s`.\n\n' "$source"
+            printf '## Release\n\n- Tag: `%s`\n- Registry: `%s`\n- Workarounds: JSON installer overlay + dms-cli mlxconfig fallback (`%s`)\n\n' \
+                "$tag" "$DPF_REGISTRY" "$(jq -r '.patch_sha256 // ""' "$run_dir/run.json")"
+            printf '## Verification\n\n'
+            for check in focused-tests verify-images verify-charts release-check-airgap-bom; do
+                [ -f "$run_dir/$check.exit" ] && printf -- '- %s: exit %s\n' "$check" "$(cat "$run_dir/$check.exit")"
+            done
+            printf '\n## Digests\n\n'
+            [ -s "$run_dir/published-image-inventory.json" ] &&
+                jq -r '.[] | "- `\(.name)`: `\(.digest // "")`"' "$run_dir/published-image-inventory.json"
+            printf '\n## Rollback\n\nRevert `DPF_VERSION` to the previous tag; published tags are immutable.\n'
+        } >"$body"
+    fi
+
+    local number pr_url
+    number=$(gh pr list --repo "$DPF_PR_REPO" --head "$DPF_PR_OWNER:$DPF_PR_BRANCH" \
+        --state open --json number --jq '.[0].number // empty' 2>/dev/null | tr -d '[:space:]')
+    if [ -n "$number" ]; then
+        if ! gh pr edit "$number" --repo "$DPF_PR_REPO" --title "$title" --body-file "$body" \
+            >"$run_dir/pr-create.log" 2>&1; then
+            dpf_fail_run "$run_dir" pr
+            dpf_log ERROR "pr: gh pr edit failed; see $run_dir/pr-create.log"
+            exit 7
+        fi
+        pr_url=$(gh pr view "$number" --repo "$DPF_PR_REPO" --json url --jq .url 2>/dev/null || true)
+        [ -n "$pr_url" ] || pr_url="$DPF_PR_REPO#$number"
+    else
+        if ! pr_url=$(gh pr create --draft --repo "$DPF_PR_REPO" --base "$DPF_PR_BASE" \
+            --head "$DPF_PR_OWNER:$DPF_PR_BRANCH" --title "$title" --body-file "$body" \
+            2>"$run_dir/pr-create.log"); then
+            dpf_fail_run "$run_dir" pr
+            dpf_log ERROR "pr: gh pr create failed; see $run_dir/pr-create.log"
+            exit 7
+        fi
+        pr_url=$(printf '%s' "$pr_url" | tail -1)
+    fi
+
+    jq --arg wt "$repo_wt" --arg b "$DPF_PR_BRANCH" --arg u "$pr_url" \
+        '.pr_worktree = $wt | .branch = $b | .pr_url = $u | .result = "ok" | .stage = "pr"
+         | .stages_done = ((.stages_done // []) + ["pr"] | unique)' \
+        "$run_dir/run.json" >"$run_dir/run.json.tmp" && mv "$run_dir/run.json.tmp" "$run_dir/run.json"
+    printf '%s\n' "$pr_url"
+}
+
 cmd_verify() {
     local run_dir="" rc=0
     while [ "$#" -gt 0 ]; do
@@ -571,6 +738,8 @@ cmd_prepare() {
     worktree="$DPF_WORKTREES_ROOT/dpf-daily-$sha12"
     branch="build/dpf-daily-$sha12"
     mkdir -p "$run_dir" "$DPF_WORKTREES_ROOT"
+    mkdir -p "$run_dir/patches"
+    cp "$HERE"/workarounds/*.patch "$run_dir/patches/" 2>/dev/null || true
 
     if [ -e "$worktree" ] && ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         rm -rf "$worktree"
