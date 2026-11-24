@@ -1,15 +1,53 @@
 #!/usr/bin/env bash
-# Test double for make. Handles the release-prep `generate` call.
+# Test double for make. Handles release-prep `generate`, docker-build-* and
+# helm-package-* invocations without building anything.
 set -u
+log=${FAKE_MAKE_LOG:-}
+if [ -n "$log" ]; then
+    printf '%s\n' "$*" >>"$log"
+fi
+
 tag=""
+dest=""
+meta=""
 for a in "$@"; do
     case "$a" in
         TAG=*) tag=${a#TAG=} ;;
+        DOCKER_OUTPUT=*)
+            rest=${a#DOCKER_OUTPUT=}
+            for token in $rest; do
+                case "$token" in
+                    --metadata-file=*) meta=${token#--metadata-file=} ;;
+                    *dest=*) dest=${token##*dest=} ;;
+                esac
+            done
+            ;;
     esac
 done
-mkdir -p internal/release/manifests
-printf '## Images built as part of the DPF release.\ndpfSystemImage: quay.io/itsoiref/dpf-system:%s\n' "$tag" \
-    >internal/release/manifests/defaults.yaml
-if [ -n "${FAKE_MAKE_EXTRA:-}" ]; then
-    printf 'unexpected\n' >"$FAKE_MAKE_EXTRA"
-fi
+
+case " $* " in
+    *" generate "*)
+        mkdir -p internal/release/manifests
+        printf '## Images built as part of the DPF release.\ndpfSystemImage: quay.io/itsoiref/dpf-system:%s\n' "$tag" \
+            >internal/release/manifests/defaults.yaml
+        if [ -n "${FAKE_MAKE_EXTRA:-}" ]; then
+            printf 'unexpected\n' >"$FAKE_MAKE_EXTRA"
+        fi
+        ;;
+esac
+
+case " $* " in
+    *docker-build-*)
+        if [ -n "${FAKE_MAKE_FAIL:-}" ] && [ "${FAKE_MAKE_FAIL}" = "$(printf '%s\n' "$*" | sed -n 's/.*\(docker-build-[a-z-]*\).*/\1/p')" ]; then
+            exit 1
+        fi
+        [ -n "$dest" ] || exit 1
+        mkdir -p "$(dirname "$dest")"
+        printf 'oci-archive\n' >"$dest"
+        if [ -n "$meta" ]; then
+            mkdir -p "$(dirname "$meta")"
+            printf '{"containerimage.digest":"sha256:%s"}\n' \
+                "$(shasum -a 256 "$dest" | awk '{print $1}')" >"$meta"
+        fi
+        ;;
+esac

@@ -157,6 +157,162 @@ cmd_check() {
     printf 'NEW %s (previous %s)\n' "${sha:0:12}" "$old"
 }
 
+dpf_image_name() {
+    case "$1" in
+        keepalived) printf 'dpf-keepalived\n' ;;
+        cni-installer) printf 'dpf-cni-installer\n' ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+dpf_latest_run_dir() {
+    local d
+    # shellcheck disable=SC2045
+    for d in $(ls -1dt "$DPF_ARTIFACTS_ROOT"/dpf-daily-* 2>/dev/null); do
+        if [ -f "$d/run.json" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+dpf_fail_run() { # run_dir stage
+    jq --arg s "$2" '.result = "failed" | .stage = $s' "$1/run.json" >"$1/run.json.tmp" &&
+        mv "$1/run.json.tmp" "$1/run.json"
+}
+
+dpf_build_image() { # worktree
+    local wt=$1 ver digest
+    ver=$(sed -n 's/^toolchain go\([0-9][0-9.]*\)$/\1/p' "$wt/go.mod" | head -1)
+    [ -n "$ver" ] || ver=$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' "$wt/go.mod" | head -1)
+    [ -n "$ver" ] || return 1
+    if [ "${DPF_SKIP_IMAGE_RESOLVE:-false}" = true ]; then
+        printf 'docker.io/library/golang:%s\n' "$ver"
+        return 0
+    fi
+    digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' \
+        "docker.io/library/golang:$ver" 2>/dev/null | jq -r '.digest // empty')
+    [ -n "$digest" ] || return 1
+    printf 'docker.io/library/golang:%s@%s\n' "$ver" "$digest"
+}
+
+dpf_archive_verified() { # run_dir target archive
+    local expected actual
+    [ -s "$3" ] || return 1
+    [ -f "$1/local-image-inventory.json" ] || return 1
+    expected=$(jq -r --arg t "$2" '.[] | select(.target == $t) | .archive_sha256' \
+        "$1/local-image-inventory.json" 2>/dev/null)
+    [ -n "$expected" ] || return 1
+    actual=$(shasum -a 256 "$3" | awk '{print $1}')
+    [ "$expected" = "$actual" ]
+}
+
+cmd_build() {
+    local run_dir="" only="" target date build_image a sha name digest ref base
+    local -a arch
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --run-dir) run_dir=${2:-}; shift 2 ;;
+            --only) only=${2:-}; shift 2 ;;
+            *) dpf_die "build: unknown flag $1" ;;
+        esac
+    done
+    [ -n "$run_dir" ] || run_dir=$(dpf_latest_run_dir) || dpf_die "build: no run directory"
+    [ -f "$run_dir/run.json" ] || dpf_die "build: $run_dir/run.json is missing"
+    local wt tag
+    wt=$(jq -r .worktree "$run_dir/run.json")
+    tag=$(jq -r .tag "$run_dir/run.json")
+    [ -d "$wt" ] || dpf_die "build: worktree $wt is missing"
+    date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    if ! build_image=$(dpf_build_image "$wt"); then
+        dpf_fail_run "$run_dir" build
+        dpf_log ERROR "build: cannot resolve the golang build image from go.mod"
+        exit 4
+    fi
+    mkdir -p "$run_dir/images" "$run_dir/charts"
+    local targets="hostdriver dpf-system storage-system storage-host bfb-registry keepalived cni-installer"
+    [ -n "$only" ] && targets=$only
+    for target in $targets; do
+        a="$run_dir/images/$target.oci.tar"
+        if dpf_archive_verified "$run_dir" "$target" "$a"; then
+            dpf_log INFO "build: reusing verified $target archive"
+            continue
+        fi
+        rm -f "$a" "$run_dir/$target-build-metadata.json"
+        case "$target" in
+            hostdriver) arch=("DPF_SYSTEM_ARCH=amd64") ;;
+            cni-installer) arch=("ARCH=arm64" "DPF_SYSTEM_ARCH=arm64") ;;
+            *) arch=("DPF_SYSTEM_ARCH=amd64 arm64") ;;
+        esac
+        dpf_log INFO "build: $target"
+        if ! ( cd "$wt" && make -j1 -o docker-buildx-setup "DATE=$date" \
+            "REGISTRY=$DPF_REGISTRY" "UPSTREAM_REGISTRY=$DPF_REGISTRY" \
+            "HELM_REGISTRY=$DPF_HELM_REGISTRY" "UPSTREAM_HELM_REGISTRY=$DPF_HELM_REGISTRY" \
+            "TAG=$tag" BUILD_VPC=false PACKAGE_SOURCES=true PUSH=false CACHE_ONLY=true \
+            "ARTIFACTS_DIR=$run_dir" "CHARTSDIR=$run_dir/charts" RELEASE_MANIFEST_ENABLED=false \
+            "BASE_IMAGE=$DPF_BASE_IMAGE" "BUILD_IMAGE=$build_image" \
+            "HOSTDRIVER_BASE_IMAGE=$DPF_HOSTDRIVER_BASE_IMAGE" \
+            "${arch[@]}" \
+            "DOCKER_OUTPUT=--output=type=oci,dest=$a --metadata-file=$run_dir/$target-build-metadata.json" \
+            "docker-build-$target" ) >"$run_dir/build-$target.log" 2>&1; then
+            dpf_fail_run "$run_dir" build
+            dpf_log ERROR "build: $target failed; see $run_dir/build-$target.log"
+            exit 4
+        fi
+        if [ ! -s "$a" ]; then
+            dpf_fail_run "$run_dir" build
+            dpf_log ERROR "build: $target produced no archive"
+            exit 4
+        fi
+    done
+
+    local images='[]'
+    for target in hostdriver dpf-system storage-system storage-host bfb-registry keepalived cni-installer; do
+        a="$run_dir/images/$target.oci.tar"
+        [ -s "$a" ] || continue
+        name=$(dpf_image_name "$target")
+        sha=$(shasum -a 256 "$a" | awk '{print $1}')
+        digest=$(jq -r '."containerimage.digest" // ""' "$run_dir/$target-build-metadata.json" 2>/dev/null)
+        ref="$DPF_REGISTRY/$name:$tag"
+        images=$(printf '%s' "$images" | jq \
+            --arg t "$target" --arg n "$name" --arg r "$ref" --arg s "$sha" --arg d "$digest" \
+            '. + [{target:$t, name:$n, ref:$r, archive_sha256:$s, digest:$d}]')
+    done
+    dpf_state_write "$run_dir/local-image-inventory.json" "$images"
+
+    if [ -z "$only" ]; then
+        dpf_log INFO "build: packaging charts"
+        if ! ( cd "$wt" && make -j1 "DATE=$date" \
+            "FULL_COMMIT=$(git -C "$wt" rev-parse HEAD)" \
+            "REGISTRY=$DPF_REGISTRY" "UPSTREAM_REGISTRY=$DPF_REGISTRY" \
+            "HELM_REGISTRY=$DPF_HELM_REGISTRY" "UPSTREAM_HELM_REGISTRY=$DPF_HELM_REGISTRY" \
+            "TAG=$tag" "CHARTSDIR=$run_dir/charts" \
+            helm-package-operator helm-package-dpu-networking helm-package-storage ) \
+            >"$run_dir/charts-package.log" 2>&1; then
+            dpf_fail_run "$run_dir" build
+            dpf_log ERROR "build: chart packaging failed; see $run_dir/charts-package.log"
+            exit 4
+        fi
+    fi
+    local charts='[]'
+    for a in "$run_dir"/charts/*.tgz; do
+        [ -e "$a" ] || continue
+        base=$(basename "$a")
+        name=${base%-$tag.tgz}
+        [ "$name" != "$base" ] || name=${base%.tgz}
+        sha=$(shasum -a 256 "$a" | awk '{print $1}')
+        charts=$(printf '%s' "$charts" | jq --arg n "$name" --arg v "$tag" --arg s "$sha" \
+            '. + [{name:$n, version:$v, archive_sha256:$s}]')
+    done
+    dpf_state_write "$run_dir/local-chart-inventory.json" "$charts"
+
+    jq --argjson images "$images" --argjson charts "$charts" \
+        '.images = $images | .charts = $charts | .result = "ok" | .stage = "build"
+         | .stages_done = ((.stages_done // []) + ["build"] | unique)' \
+        "$run_dir/run.json" >"$run_dir/run.json.tmp" && mv "$run_dir/run.json.tmp" "$run_dir/run.json"
+}
+
 cmd_seed_inputs() {
     local from=""
     while [ "$#" -gt 0 ]; do

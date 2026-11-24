@@ -145,6 +145,68 @@ test_state_write_atomic() {
     return 0
 }
 
+# --- Task 5: build ---------------------------------------------------------
+
+make_run_dir() { # dir tag worktree
+    mkdir -p "$1/images" "$1/charts" "$3"
+    printf 'module example.com/test\n\ntoolchain go1.26.10\n' >"$3/go.mod"
+    jq -n --arg tag "$2" --arg wt "$3" --arg rd "$1" \
+        '{sha:"aaaabbbbccccddddeeeeffff0000111122223333",sha12:"aaaabbbbcccc",
+          tag:$tag,prefix:"v30.0.0",n:1,patch_sha256:"x",run_dir:$rd,worktree:$wt,
+          result:"ok",stage:"prepare",stages_done:["prepare"],images:[],charts:[],source_commit:""}' \
+        >"$1/run.json"
+}
+
+test_build_command_and_reuse() {
+    local t="$TMP/build" run="$TMP/build-run" wt="$TMP/build-wt" log="$TMP/build-make.log"
+    local tag=v30.0.0-main.aaaabbbbcccc.jsonfix.1 n1 n2
+    mkdir -p "$run" "$wt"
+    make_run_dir "$run" "$tag" "$wt"
+    : >"$log"
+    # shellcheck disable=SC2046
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_MAKE_LOG="$log" DPF_SKIP_IMAGE_RESOLVE=true \
+        bash "$ROOT/refresh.sh" build --only keepalived --run-dir "$run" >/dev/null 2>&1 || {
+        fail "build rc"
+        return 1
+    }
+    grep -q 'docker-build-keepalived' "$log" || { fail "target missing"; return 1; }
+    grep -q 'CACHE_ONLY=true' "$log" || { fail "CACHE_ONLY missing"; return 1; }
+    grep -q -- '--output=type=oci' "$log" || { fail "oci output missing"; return 1; }
+    grep -q "TAG=$tag" "$log" || { fail "tag missing"; return 1; }
+    [ -s "$run/images/keepalived.oci.tar" ] || { fail "archive not created"; return 1; }
+    assert_eq 1 "$(jq '.images | length' "$run/run.json")" "image inventory" || return 1
+    n1=$(wc -l <"$log" | tr -d ' ')
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_MAKE_LOG="$log" DPF_SKIP_IMAGE_RESOLVE=true \
+        bash "$ROOT/refresh.sh" build --only keepalived --run-dir "$run" >/dev/null 2>&1 || {
+        fail "second build rc"
+        return 1
+    }
+    n2=$(wc -l <"$log" | tr -d ' ')
+    assert_eq "$n1" "$n2" "verified archive reused" || return 1
+    printf 'changed\n' >>"$run/images/keepalived.oci.tar"
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_MAKE_LOG="$log" DPF_SKIP_IMAGE_RESOLVE=true \
+        bash "$ROOT/refresh.sh" build --only keepalived --run-dir "$run" >/dev/null 2>&1 || {
+        fail "third build rc"
+        return 1
+    }
+    if [ "$(wc -l <"$log" | tr -d ' ')" = "$n1" ]; then
+        fail "modified archive was not rebuilt"
+        return 1
+    fi
+}
+
+test_build_failure_rc() {
+    local run="$TMP/build-fail" wt="$TMP/build-fail-wt" log="$TMP/build-fail.log"
+    mkdir -p "$run" "$wt"
+    make_run_dir "$run" v30.0.0-main.aaaabbbbcccc.jsonfix.1 "$wt"
+    : >"$log"
+    PATH="$ROOT/tests/fake-bin:$PATH" FAKE_MAKE_LOG="$log" DPF_SKIP_IMAGE_RESOLVE=true \
+        FAKE_MAKE_FAIL=docker-build-keepalived \
+        bash "$ROOT/refresh.sh" build --only keepalived --run-dir "$run" >/dev/null 2>&1
+    assert_rc 4 $? "build failure rc" || return 1
+    assert_eq failed "$(jq -r .result "$run/run.json")" "build failure result" || return 1
+}
+
 # --- Task 4: check ---------------------------------------------------------
 
 make_git_repo() { # dir
@@ -366,6 +428,8 @@ run_test test_prepare_pins_sha
 run_test test_release_prep_allowlist
 run_test test_release_prep_rejects_extra_files
 run_test test_check_skip_and_new
+run_test test_build_command_and_reuse
+run_test test_build_failure_rc
 
 printf '\n%d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]
