@@ -32,6 +32,7 @@ The T3 scheduled task fires daily at 10:00 local, starts paused, and is enabled
 after the first supervised run (plan Tasks 11–12). It reads
 `.agents/skills/dpf-upstream-refresh/SKILL.md` from a worktree pinned to
 `upstream/main`, so the workflow does not depend on the checked-out branch.
+Task id: `scheduled-task:4b70063b-fcdb-4c3d-98ac-e49e4dcd2b16`.
 
 ## Failure handling
 
