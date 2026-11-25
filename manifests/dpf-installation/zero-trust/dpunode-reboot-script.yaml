@@ -6,17 +6,22 @@ metadata:
 data:
   host-bmc-addresses: |
 <DPU_HOST_BMC_ADDRESS_MAP>
+  dpu-bmc-addresses: |
+<DPU_BMC_ADDRESS_MAP>
   pod-template: |
     spec:
       containers:
         - name: reboot-container
-          image: <ZT_DPU_REBOOT_IMAGE>
+          image: <IRONIC_IMAGE>
           volumeMounts:
             - name: reboot-config
               mountPath: /etc/dpf-reboot
               readOnly: true
             - name: host-bmc-credentials
               mountPath: /etc/dpf-host-bmc
+              readOnly: true
+            - name: dpu-bmc-credentials
+              mountPath: /etc/dpf-dpu-bmc
               readOnly: true
           command: ["/bin/bash"]
           args:
@@ -66,9 +71,65 @@ data:
               fi
 
               bmc_user=$(<"$username_file")
+
+              if [ "$power_action" = cycle ]; then
+                dpu_bmc_ips=""
+                while IFS='=' read -r node addresses; do
+                  if [ "$node" = "$DPUNODE_NAME" ]; then
+                    dpu_bmc_ips="$addresses"
+                    break
+                  fi
+                done < /etc/dpf-reboot/dpu-bmc-addresses
+                if [ -z "$dpu_bmc_ips" ] || [ ! -s /etc/dpf-dpu-bmc/password ]; then
+                  echo "DPU BMC address or password is missing for $DPUNODE_NAME" >&2
+                  exit 1
+                fi
+
+                dpu_bmc_password=$(</etc/dpf-dpu-bmc/password)
+                IFS=',' read -r -a dpu_bmcs <<< "$dpu_bmc_ips"
+                for dpu_bmc in "${dpu_bmcs[@]}"; do
+                  redfish_system_url="https://${dpu_bmc}/redfish/v1/Systems/Bluefield"
+                  redfish_reset_url="${redfish_system_url}/Actions/ComputerSystem.Reset"
+
+                  echo "Gracefully shutting down DPU Arm OS through Redfish BMC $dpu_bmc"
+                  curl -ksS --fail \
+                    --connect-timeout 10 \
+                    --max-time 30 \
+                    -u "root:${dpu_bmc_password}" \
+                    -H "Content-Type: application/json" \
+                    -X POST \
+                    "$redfish_reset_url" \
+                    -d '{"ResetType":"GracefulShutdown"}' \
+                    -o /dev/null
+
+                  reached_standby=false
+                  for attempt in {1..60}; do
+                    if response=$(curl -ksS --fail \
+                      --connect-timeout 10 \
+                      --max-time 30 \
+                      -u "root:${dpu_bmc_password}" \
+                      "$redfish_system_url"); then
+                      if grep -qE '"PowerState"[[:space:]]*:[[:space:]]*"Paused"' <<< "$response" &&
+                        grep -qE '"State"[[:space:]]*:[[:space:]]*"StandbyOffline"' <<< "$response"; then
+                        reached_standby=true
+                        break
+                      fi
+                      echo "Waiting for DPU Arm OS at $dpu_bmc to reach standby offline..."
+                    else
+                      echo "Failed to query DPU BMC $dpu_bmc; retrying..." >&2
+                    fi
+                    [ "$attempt" -lt 60 ] && sleep 5
+                  done
+                  if [ "$reached_standby" != true ]; then
+                    echo "DPU Arm OS at $dpu_bmc did not reach PowerState=Paused and Status.State=StandbyOffline within five minutes" >&2
+                    exit 1
+                  fi
+                  echo "DPU Arm OS at $dpu_bmc reached PowerState=Paused and Status.State=StandbyOffline"
+                done
+              fi
+
               IPMI_PASSWORD=$(<"$password_file")
               export IPMI_PASSWORD
-
               echo "Running IPMI chassis power $power_action for $DPUNODE_NAME through BMC $bmc_ip"
               ipmitool -I lanplus -H "$bmc_ip" -U "$bmc_user" -E chassis power "$power_action"
       volumes:
@@ -78,6 +139,9 @@ data:
         - name: host-bmc-credentials
           secret:
             secretName: dpunode-reboot-host-bmc-credentials
+        - name: dpu-bmc-credentials
+          secret:
+            secretName: bmc-shared-password
       restartPolicy: Never
 ---
 apiVersion: v1
