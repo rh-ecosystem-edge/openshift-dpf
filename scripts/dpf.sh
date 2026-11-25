@@ -600,15 +600,17 @@ function zero_trust_dpunode_bmc_ips() {
 
 function apply_zero_trust_dpunodes() {
     local inventory_dir="${GENERATED_DIR}/zero-trust-inventory"
-    local host node_name bmc_ip device dpu_devices desired current manifest
+    local host node_name existing_node bmc_ip device dpu_devices desired current manifest
+    local -a new_node_manifests=()
 
     mkdir -p "${inventory_dir}"
     while IFS= read -r host; do
         node_name=$(zero_trust_dpu_node_name "${host}")
         desired=$(list_zero_trust_host_dpu_bmc_ips "${host}" | sort)
 
-        if oc get dpunodes.provisioning.dpu.nvidia.com "${node_name}" \
-            -n dpf-operator-system &>/dev/null; then
+        existing_node=$(oc get dpunodes.provisioning.dpu.nvidia.com "${node_name}" \
+            -n dpf-operator-system --ignore-not-found -o name) || return 1
+        if [ -n "${existing_node}" ]; then
             current=$(zero_trust_dpunode_bmc_ips "${node_name}") || return 1
             if [ "${current}" = "${desired}" ]; then
                 log [INFO] "DPUNode ${node_name} already matches WORKER_${host}_DPU_BMC_IPS"
@@ -635,9 +637,14 @@ function apply_zero_trust_dpunodes() {
             "${manifest}" \
             "<DPU_NODE_NAME>" "${node_name}" \
             "<DPU_DEVICES>" "${dpu_devices%$'\n'}" || return 1
-        log [INFO] "Creating DPUNode ${node_name} for WORKER_${host}"
-        apply_manifest "${manifest}" true || return 1
+        new_node_manifests+=("${manifest}")
     done < <(list_zero_trust_dpu_hosts)
+
+    # Publish the reboot inventory after all membership checks and before any new DPUNode can start a Job.
+    apply_zero_trust_dpunode_reboot_resources || return 1
+    for manifest in "${new_node_manifests[@]}"; do
+        oc create -f "${manifest}" || return 1
+    done
 }
 
 function warn_unlisted_zero_trust_dpudevices() {
@@ -662,19 +669,33 @@ function warn_unlisted_zero_trust_dpudevices() {
 function apply_zero_trust_dpunode_reboot_resources() {
     local inventory_dir="${GENERATED_DIR}/zero-trust-inventory"
     local reboot_script_manifest="${inventory_dir}/dpunode-reboot-script.yaml"
-    local host node_name
+    local ironic_image
+    local host node_name dpu_bmc_ips
     local bmc_ip_variable bmc_user_variable bmc_password_variable
     local host_bmc_address_map=""
+    local dpu_bmc_address_map=""
     local host_bmc_credentials=""
+
+    if ! ironic_image=$(oc adm release info --registry-config="${OPENSHIFT_PULL_SECRET}" \
+        --image-for=ironic "${OCP_RELEASE_IMAGE}") || [ -z "${ironic_image}" ]; then
+        log [ERROR] "Could not resolve the ironic image from ${OCP_RELEASE_IMAGE}"
+        return 1
+    fi
 
     mkdir -p "${inventory_dir}"
     while IFS= read -r host; do
         node_name=$(zero_trust_dpu_node_name "${host}")
+        dpu_bmc_ips=$(list_zero_trust_host_dpu_bmc_ips "${host}" | paste -sd, -)
+        if [ -z "${dpu_bmc_ips}" ]; then
+            log [ERROR] "No DPU BMC IPs configured for WORKER_${host}"
+            return 1
+        fi
         bmc_ip_variable="WORKER_${host}_BMC_IP"
         bmc_user_variable="WORKER_${host}_BMC_USER"
         bmc_password_variable="WORKER_${host}_BMC_PASSWORD"
 
         host_bmc_address_map+="    ${node_name}=${!bmc_ip_variable}"$'\n'
+        dpu_bmc_address_map+="    ${node_name}=${dpu_bmc_ips}"$'\n'
         host_bmc_credentials+="  ${node_name}.username: $(printf '%s' "${!bmc_user_variable}" | base64 -w 0)"$'\n'
         host_bmc_credentials+="  ${node_name}.password: $(printf '%s' "${!bmc_password_variable}" | base64 -w 0)"$'\n'
     done < <(list_zero_trust_dpu_hosts)
@@ -683,14 +704,14 @@ function apply_zero_trust_dpunode_reboot_resources() {
         "${MANIFESTS_DIR}/dpf-installation/zero-trust/dpunode-reboot-script.yaml" \
         "${reboot_script_manifest}" \
         "<DPU_HOST_BMC_ADDRESS_MAP>" "${host_bmc_address_map%$'\n'}" \
+        "<DPU_BMC_ADDRESS_MAP>" "${dpu_bmc_address_map%$'\n'}" \
         "<HOST_BMC_CREDENTIALS_SECRET>" "${host_bmc_credentials%$'\n'}" \
-        "<ZT_DPU_REBOOT_IMAGE>" "${ZT_DPU_REBOOT_IMAGE}" || return 1
+        "<IRONIC_IMAGE>" "${ironic_image}" || return 1
     log [INFO] "Applying the Zero Trust DPUNode IPMI reboot script"
     apply_manifest "${reboot_script_manifest}" true
 }
 
 function configure_zero_trust_dpu_inventory() {
-    apply_zero_trust_dpunode_reboot_resources || return 1
     apply_zero_trust_dpu_discovery || return 1
     wait_for_zero_trust_dpudevices || return 1
     apply_zero_trust_dpunodes || return 1
