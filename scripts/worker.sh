@@ -921,12 +921,16 @@ delete_node() {
         return 0
     fi
 
-    if oc get node "$node_name" &>/dev/null; then
+    local get_output
+    if get_output=$(oc get node "$node_name" 2>&1); then
         log "INFO" "Deleting Node: $node_name"
         oc delete node "$node_name" || return 1
         log "INFO" "Node $node_name deleted"
-    else
+    elif echo "$get_output" | grep -qi "not found"; then
         log "INFO" "Node $node_name not found, skipping"
+    else
+        log "ERROR" "Failed to query Node $node_name: $get_output"
+        return 1
     fi
 }
 
@@ -979,9 +983,10 @@ delete_worker() {
                 bmh_name=$(echo "$candidate_bmhs" | head -1)
                 log "INFO" "BMH hostname not set; matched single non-control-plane BMH: $bmh_name"
             elif [[ "$candidate_count" -gt 1 ]]; then
-                log "WARN" "Multiple non-control-plane BMHs found; cannot auto-match node $node_name"
-                log "WARN" "Candidates: $(echo "$candidate_bmhs" | tr '\n' ' ')"
-                log "WARN" "Use: make delete-worker WORKER_NAME=<bmh-name>"
+                log "ERROR" "Multiple non-control-plane BMHs found; cannot auto-match node $node_name"
+                log "ERROR" "Candidates: $(echo "$candidate_bmhs" | tr '\n' ' ')"
+                log "ERROR" "Use: make delete-worker WORKER_NAME=<bmh-name>"
+                return 1
             fi
         fi
 
@@ -1002,7 +1007,11 @@ delete_worker() {
     fi
 
     if [[ -n "$node_name" ]]; then
-        delete_node "$node_name" || rc=1
+        if [[ "$rc" -eq 0 ]]; then
+            delete_node "$node_name" || rc=1
+        else
+            log "WARN" "Skipping Node deletion to keep it discoverable for retry"
+        fi
     fi
 
     log "INFO" "Worker ${bmh_name:-$node_name} deletion completed"
@@ -1014,8 +1023,11 @@ delete_all_workers() {
 
     # Only target worker-only nodes (not control-plane/master)
     local workers
-    workers=$(oc get nodes -l 'node-role.kubernetes.io/worker,!node-role.kubernetes.io/master,!node-role.kubernetes.io/control-plane' \
-        --no-headers -o custom-columns='NAME:.metadata.name' 2>/dev/null || true)
+    if ! workers=$(oc get nodes -l 'node-role.kubernetes.io/worker,!node-role.kubernetes.io/master,!node-role.kubernetes.io/control-plane' \
+        --no-headers -o custom-columns='NAME:.metadata.name' 2>&1); then
+        log "ERROR" "Failed to query worker nodes: $workers"
+        return 1
+    fi
 
     if [[ -z "$workers" ]]; then
         log "INFO" "No non-control-plane worker nodes found"
