@@ -357,7 +357,12 @@ clean-all:
 	@bash $(CLEANUP_SCRIPT) clean-all
 
 .PHONY: reset-to-base-cluster
-reset-to-base-cluster: undeploy-observability undeploy-ovn-injector undeploy-dpu-services delete-all-workers undeploy-dpf
+reset-to-base-cluster:
+	@$(MAKE) undeploy-observability
+	@$(MAKE) undeploy-ovn-injector
+	@$(MAKE) undeploy-dpu-services
+	@$(MAKE) delete-all-workers
+	@$(MAKE) undeploy-dpf
 	@echo ""
 	@echo "================================================================================"
 	@echo "Cluster reset to compact cluster state complete."

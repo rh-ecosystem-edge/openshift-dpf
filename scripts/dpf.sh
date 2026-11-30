@@ -1191,11 +1191,7 @@ function undeploy_hosted_cluster() {
     get_kubeconfig
     ensure_helm_installed
 
-    # Step 1: Delete DPFHCPProvisioner (cascades to HostedCluster deletion)
-    # Reuse the existing function which handles CRs, secrets, helm release, CRDs, namespace
-    delete_dpf_hcp_provisioner_operator
-
-    # Step 2: Uninstall dpu-worker-config helm release (same namespace, not covered above)
+    # Step 1: Uninstall dpu-worker-config before deleting its namespace
     if helm list -n "${DPF_HCP_PROVISIONER_OPERATOR_NAMESPACE}" | grep -q "^dpu-worker-config[[:space:]]"; then
         log "INFO" "Uninstalling dpu-worker-config helm release..."
         helm uninstall dpu-worker-config -n "${DPF_HCP_PROVISIONER_OPERATOR_NAMESPACE}" --wait || {
@@ -1204,6 +1200,10 @@ function undeploy_hosted_cluster() {
     else
         log "INFO" "dpu-worker-config helm release not found"
     fi
+
+    # Step 2: Delete DPFHCPProvisioner (cascades to HostedCluster deletion)
+    # Reuse the existing function which handles CRs, secrets, helm release, CRDs, namespace
+    delete_dpf_hcp_provisioner_operator
 
     # Step 3: Wait for HostedCluster to be fully removed
     if oc get hostedcluster -n "${CLUSTERS_NAMESPACE}" &>/dev/null 2>&1; then
