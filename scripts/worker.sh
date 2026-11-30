@@ -964,10 +964,14 @@ delete_worker() {
         # are MAC addresses like "52-54-00-xx-xx-xx").
         if [[ -z "$bmh_name" ]]; then
             local candidate_bmhs
+            local existing_nodes
+            existing_nodes=$(oc get nodes --no-headers -o custom-columns='NAME:.metadata.name' 2>/dev/null || true)
             candidate_bmhs=$(oc get bmh -n openshift-machine-api -o json 2>/dev/null | \
-                jq -r '.items[]
+                jq -r --arg nodes "$existing_nodes" '.items[]
                     | select(.status.provisioning.state == "provisioned")
                     | select(.metadata.name | test("^[0-9a-f]{2}-[0-9a-f]{2}-") | not)
+                    | select((.status.hardware.hostname // "") == "" or
+                            ((.status.hardware.hostname) as $h | ($nodes | split("\n") | map(select(. != "")) | index($h) | not)))
                     | .metadata.name' 2>/dev/null)
             local candidate_count
             candidate_count=$(grep -c . <<< "$candidate_bmhs" || true)
@@ -1032,6 +1036,7 @@ delete_all_workers() {
 
     if [[ "$failed" -gt 0 ]]; then
         log "WARN" "${failed} worker(s) failed to delete"
+        return 1
     else
         log "INFO" "All workers deleted successfully"
     fi
