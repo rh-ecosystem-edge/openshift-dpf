@@ -6,8 +6,7 @@ the two DPF workarounds (hostdriver JSON installer overlay and the hostagent
 to `quay.io/itsoiref`, verifies them, and maintains one rolling draft PR in
 `openshift-dpf`.
 
-- Design: `docs/superpowers/specs/2026-11-23-dpf-upstream-refresh-design.md`
-- Plan: `docs/superpowers/plans/2026-11-23-dpf-upstream-refresh.md`
+- Agent workflow: `.agents/skills/dpf-upstream-refresh/SKILL.md`
 - Tests: `bash ci/dpf-upstream-refresh/tests/run-tests.sh`
 
 ## Manual use
