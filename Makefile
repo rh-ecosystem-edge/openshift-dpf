@@ -10,6 +10,11 @@ KATA_ENABLED := $(patsubst "%",%,$(KATA_ENABLED))
 KATA_ENABLED := $(patsubst '%',%,$(KATA_ENABLED))
 export KATA_ENABLED
 
+# Same for DPF_INSTALLER_ENABLED, which gates the make all/all-zt step lists.
+DPF_INSTALLER_ENABLED := $(patsubst "%",%,$(DPF_INSTALLER_ENABLED))
+DPF_INSTALLER_ENABLED := $(patsubst '%',%,$(DPF_INSTALLER_ENABLED))
+export DPF_INSTALLER_ENABLED
+
 # Script paths
 CLUSTER_SCRIPT := scripts/cluster.sh
 MANIFESTS_SCRIPT := scripts/manifests.sh
@@ -35,6 +40,9 @@ STRESS_SCRIPT := scripts/stress.sh
 # Worker provisioning script
 WORKER_SCRIPT := scripts/worker.sh
 
+# External dpf-installer integration
+DPF_INSTALLER_SCRIPT := scripts/dpf-installer.sh
+
 # Worker Secure Boot helper
 WORKER_SECURE_BOOT_SCRIPT := scripts/worker-secure-boot.sh
 
@@ -46,9 +54,19 @@ all: validate-environment
 	@mkdir -p logs
 	@bash -o pipefail -c '$(MAKE) _all 2>&1 | tee "logs/make_all_$(shell date +%Y%m%d_%H%M%S).log"'
 
+# DPF_INSTALLER_ENABLED=true replaces this repo's own DPF deployment steps
+# (and host worker provisioning) with the external dpf-installer: it deploys
+# the operator, DPU services, and hosted cluster, and provisions the workers
+# itself once the management cluster exists.
+ifeq ($(DPF_INSTALLER_ENABLED),true)
+ALL_STEPS := validate-host-trusted-mode verify-files check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig _deploy-dpf-installer
+else
 ALL_STEPS := validate-host-trusted-mode verify-files _restore-host-trusted-dpus check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig add-worker-nodes deploy-dpf prepare-dpu-files deploy-dpu-services enable-ovn-injector deploy-observability
+endif
 ifeq ($(KATA_ENABLED),true)
+ifneq ($(DPF_INSTALLER_ENABLED),true)
 ALL_STEPS += enable-kata
+endif
 endif
 # User-supplied post-install script runs last so it can build on the full deployment.
 ALL_STEPS += run-custom-postinstall-script
@@ -59,7 +77,11 @@ _all: $(ALL_STEPS)
 	@echo "================================================================================"
 	@echo "✅ DPF Installation Complete!"
 	@echo "================================================================================"
+ifeq ($(DPF_INSTALLER_ENABLED),true)
+	@$(DPF_INSTALLER_SCRIPT) verify
+else
 	@$(VERIFY_SCRIPT) verify-deployment
+endif
 
 .PHONY: create-base-cluster
 create-base-cluster: validate-environment verify-files check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig _poweron-workers add-worker-nodes verify-workers
@@ -75,7 +97,14 @@ all-zt: validate-environment
 # Host worker/BMO provisioning, OVN injection, Kata, and trusted verification
 # are deliberately excluded. With VERIFY_DEPLOYMENT=true it ends by waiting for
 # every listed DPU to be Ready and the hosted cluster operators to be stable.
+# DPF_INSTALLER_ENABLED=true hands the DPF deployment to the external
+# dpf-installer instead; it powers the chassis on itself, resets the DPU BMC
+# host privilege controls, and provisions every DPU over Redfish.
+ifeq ($(DPF_INSTALLER_ENABLED),true)
+ZT_ALL_STEPS := validate-zt-mode verify-files check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig _poweron-workers _deploy-dpf-installer
+else
 ZT_ALL_STEPS := validate-zt-mode verify-files check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig _poweron-workers reset-dpu-privilege-controls deploy-dpf prepare-dpu-files deploy-dpu-services
+endif
 
 .NOTPARALLEL: _all-zt
 .PHONY: _all-zt
@@ -84,7 +113,11 @@ _all-zt: $(ZT_ALL_STEPS)
 	@echo "================================================================================"
 	@echo "Zero Trust DPF, hosted-cluster, and DPU service configuration complete"
 	@echo "================================================================================"
+ifeq ($(DPF_INSTALLER_ENABLED),true)
+	@$(DPF_INSTALLER_SCRIPT) verify
+else
 	@$(VERIFY_SCRIPT) verify-zt-deployment
+endif
 
 .PHONY: validate-zt-mode
 validate-zt-mode:
@@ -108,6 +141,13 @@ _poweron-workers:
 .PHONY: _restore-host-trusted-dpus
 _restore-host-trusted-dpus:
 	@$(WORKER_SCRIPT) restore-host-trusted-dpus
+
+# Workflow-internal dpf-installer step; validation runs once at the workflow
+# entry (make all / make all-zt). The standalone deploy-dpf-installer target
+# validates through scripts/validate-env.sh first.
+.PHONY: _deploy-dpf-installer
+_deploy-dpf-installer:
+	@$(DPF_INSTALLER_SCRIPT) install
 
 .PHONY: verify-files
 verify-files:
@@ -248,6 +288,18 @@ upgrade-dpu:
 upgrade-dpf: install-helm
 	@scripts/dpf-upgrade.sh interactive
 
+.PHONY: deploy-dpf-installer
+deploy-dpf-installer: validate-dpf-installer
+	@$(DPF_INSTALLER_SCRIPT) install
+
+.PHONY: generate-dpf-installer-env
+generate-dpf-installer-env: validate-dpf-installer
+	@$(DPF_INSTALLER_SCRIPT) generate-env
+
+.PHONY: validate-dpf-installer
+validate-dpf-installer:
+	@$(ENV_VALIDATION_SCRIPT) validate-dpf-installer
+
 .PHONY: deploy-argocd
 deploy-argocd: install-helm
 	@$(DPF_SCRIPT) deploy-argocd
@@ -354,6 +406,7 @@ update-etc-hosts:
 
 .PHONY: clean-all
 clean-all:
+	@$(DPF_INSTALLER_SCRIPT) clean
 	@bash $(CLEANUP_SCRIPT) clean-all
 
 .PHONY: kubeconfig
@@ -604,11 +657,19 @@ dump-system-status:
 
 .PHONY: verify-deployment
 verify-deployment:
+ifeq ($(DPF_INSTALLER_ENABLED),true)
+	@VERIFY_DEPLOYMENT=true $(DPF_INSTALLER_SCRIPT) verify
+else
 	@VERIFY_DEPLOYMENT=true $(VERIFY_SCRIPT) verify-deployment
+endif
 
 .PHONY: verify-zt-deployment
 verify-zt-deployment:
+ifeq ($(DPF_INSTALLER_ENABLED),true)
+	@VERIFY_DEPLOYMENT=true $(DPF_INSTALLER_SCRIPT) verify
+else
 	@VERIFY_DEPLOYMENT=true $(VERIFY_SCRIPT) verify-zt-deployment
+endif
 
 .PHONY: verify-workers
 verify-workers:
@@ -683,6 +744,9 @@ help:
 	@echo "  deploy-argocd     - Deploy GitOps operator"
 	@echo "  deploy-maintenance-operator - Deploy Maintenance Operator (standalone)"
 	@echo "  deploy-dpf        - Deploy DPF operator (automatically deploys prerequisites for v25.7+)"
+	@echo "  deploy-dpf-installer - Deploy DPF through the external dpf-installer (requires DPF_INSTALLER_ENABLED=true)"
+	@echo "  generate-dpf-installer-env - Generate the dpf-installer .env from this repo's .env (requires DPF_INSTALLER_ENABLED=true)"
+	@echo "  validate-dpf-installer - Validate the dpf-installer configuration"
 	@echo "  prepare-dpf-manifests - Prepare DPF installation manifests"
 	@echo "  update-etc-hosts - Update /etc/hosts with cluster entries"
 	@echo "  deploy-nfd       - Deploy NFD operator directly from source"
@@ -805,6 +869,17 @@ help:
 	@echo "  ARGUS_ENABLED    - If true, deploy DOCA Argus with DPU services (default: false)"
 	@echo "  SKIP_DEPLOY_STORAGE - If true, skip LSO/LVM/ODF deployment; ETCD_STORAGE_CLASS must point to existing StorageClass (default: false)"
 	@echo "  ETCD_STORAGE_CLASS - StorageClass for hosted cluster etcd (default: $(ETCD_STORAGE_CLASS)); required when SKIP_DEPLOY_STORAGE=true"
+	@echo ""
+	@echo "DPF Installer Configuration:"
+	@echo "  DPF_INSTALLER_ENABLED - If true, deploy DPF through the external dpf-installer instead"
+	@echo "                          of this repo's scripts; make all/all-zt hand over after the"
+	@echo "                          management cluster exists (default: false)"
+	@echo "  DPF_INSTALLER_REPO  - dpf-installer git repository (default: $(DPF_INSTALLER_REPO))"
+	@echo "  DPF_INSTALLER_REF   - dpf-installer ref to check out (default: $(DPF_INSTALLER_REF))"
+	@echo "  DPF_INSTALLER_PATH  - Existing dpf-installer checkout to use instead of cloning"
+	@echo "  DPF_INSTALLER_EXTRA_ENV - File with extra KEY=VALUE lines appended to the generated"
+	@echo "                        dpf-installer .env (DPU serials, hosted-cluster tuning, bundle"
+	@echo "                        overrides); last wins"
 	@echo ""
 	@echo "MetalLB Configuration:"
 	@echo "  HYPERSHIFT_API_IP     - IP address for Hypershift API server LoadBalancer"

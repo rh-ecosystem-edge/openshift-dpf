@@ -197,6 +197,61 @@ _ipv4_to_integer() {
     printf '%u\n' "$(( (10#${first} * 16777216) + (10#${second} * 65536) + (10#${third} * 256) + 10#${fourth} ))"
 }
 
+validate_dpf_installer() {
+    local has_extra_serials=false
+
+    if [ "${DPF_INSTALLER_ENABLED:-false}" != "true" ]; then
+        return 0
+    fi
+
+    if ! is_dpf_profile; then
+        echo "Error: DPF_INSTALLER_ENABLED=true requires DEPLOYMENT_PROFILE=dpf (got '${DEPLOYMENT_PROFILE}')" >&2
+        return 1
+    fi
+
+    if [ -n "${DPF_INSTALLER_PATH:-}" ]; then
+        if [ ! -d "${DPF_INSTALLER_PATH}" ]; then
+            echo "Error: DPF_INSTALLER_PATH is not a directory: ${DPF_INSTALLER_PATH}" >&2
+            return 1
+        fi
+        if [ ! -f "${DPF_INSTALLER_PATH}/scripts/install.sh" ] || [ ! -f "${DPF_INSTALLER_PATH}/.env.example" ]; then
+            echo "Error: DPF_INSTALLER_PATH does not look like a dpf-installer checkout (missing scripts/install.sh or .env.example): ${DPF_INSTALLER_PATH}" >&2
+            return 1
+        fi
+    else
+        if [ -z "${DPF_INSTALLER_REPO:-}" ]; then
+            echo "Error: DPF_INSTALLER_ENABLED=true requires DPF_INSTALLER_REPO (or DPF_INSTALLER_PATH)" >&2
+            return 1
+        fi
+        if [ -z "${DPF_INSTALLER_REF:-}" ]; then
+            echo "Error: DPF_INSTALLER_ENABLED=true requires DPF_INSTALLER_REF (or DPF_INSTALLER_PATH)" >&2
+            return 1
+        fi
+    fi
+
+    if [ -n "${DPF_INSTALLER_EXTRA_ENV:-}" ]; then
+        if [ ! -f "${DPF_INSTALLER_EXTRA_ENV}" ]; then
+            echo "Error: DPF_INSTALLER_EXTRA_ENV file not found: ${DPF_INSTALLER_EXTRA_ENV}" >&2
+            return 1
+        fi
+        if grep -qE '^[[:space:]]*DPU[1-9][0-9]*_SERIAL[[:space:]]*=' "${DPF_INSTALLER_EXTRA_ENV}"; then
+            has_extra_serials=true
+        fi
+    fi
+
+    # dpf-installer keys its DPU inventory off serial numbers. They are read
+    # from each DPU BMC over Redfish while the installer .env is generated,
+    # or taken from DPF_INSTALLER_EXTRA_ENV.
+    if [ "${DPF_DEPLOYMENT_MODE:-host-trusted}" = "zero-trust" ] &&
+        [ "${has_extra_serials}" = "false" ] &&
+        [ -z "$(list_zero_trust_dpu_hosts | head -1)" ]; then
+        echo "Error: Zero Trust through dpf-installer needs DPU serial numbers, but no WORKER_<N>_DPU_BMC_IPS is set to read them from and DPF_INSTALLER_EXTRA_ENV defines no DPU<n>_SERIAL." >&2
+        return 1
+    fi
+
+    echo "OK  dpf-installer configuration validation passed"
+}
+
 validate_worker_power_on_delay() {
     if ! [[ "${WORKER_POWER_ON_DELAY}" =~ ^[0-9]+$ ]]; then
         echo "ERROR: WORKER_POWER_ON_DELAY must be a non-negative integer" >&2
@@ -411,6 +466,7 @@ validate_environment() {
     if [ "${ARGUS_ENABLED}" = "true" ]; then
         validate_argus_config
     fi
+    validate_dpf_installer
     if [ -z "${PAYLOAD_URL:-}" ]; then
         validate_aicli
     fi
@@ -467,6 +523,13 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                 validate-host-trusted-mode)
                     validate_host_trusted_mode
                     ;;
+                validate-dpf-installer)
+                    if [ "${DPF_INSTALLER_ENABLED:-false}" != "true" ]; then
+                        echo "ERROR: DPF_INSTALLER_ENABLED must be true in .env to deploy DPF through dpf-installer." >&2
+                        exit 1
+                    fi
+                    validate_dpf_installer
+                    ;;
                 validate-worker-power-on-delay)
                     validate_worker_power_on_delay
                     ;;
@@ -478,7 +541,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
                     ;;
                 *)
                     echo "ERROR: Unknown command: ${command}" >&2
-                    echo "Available commands: preflight, validate-env-files, validate-env-test-files, validate-mtu, validate-deployment-profile, validate-zt-inventory, validate-zt-mode, validate-host-trusted-mode, validate-worker-power-on-delay, validate-worker-power-on, require-argus-enabled" >&2
+                    echo "Available commands: preflight, validate-env-files, validate-env-test-files, validate-mtu, validate-deployment-profile, validate-zt-inventory, validate-zt-mode, validate-host-trusted-mode, validate-worker-power-on-delay, validate-worker-power-on, validate-dpf-installer, require-argus-enabled" >&2
                     exit 1
                     ;;
             esac
