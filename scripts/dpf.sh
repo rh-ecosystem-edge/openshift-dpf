@@ -1054,17 +1054,21 @@ function undeploy_metallb() {
     get_kubeconfig
 
     # Delete MetalLB CR instances
+    local cr_deleted=true
     if oc get metallb -n openshift-operators metallb &>/dev/null 2>&1; then
         log "INFO" "Deleting MetalLB CR..."
-        oc delete metallb -n openshift-operators metallb --ignore-not-found --timeout=120s || {
-            log "WARN" "Failed to delete MetalLB CR"
-        }
+        if ! oc delete metallb -n openshift-operators metallb --ignore-not-found --timeout=120s; then
+            log "WARN" "MetalLB CR deletion timed out; keeping operator running so the controller can finish"
+            cr_deleted=false
+        fi
     else
         log "INFO" "MetalLB CR not found"
     fi
 
-    # Remove OLM operator
-    delete_olm_operator "openshift-operators" "metallb-operator"
+    # Remove OLM operator only if the CR is gone
+    if [[ "$cr_deleted" == "true" ]]; then
+        delete_olm_operator "openshift-operators" "metallb-operator"
+    fi
 
     # Delete metallb-system namespace (created by operator, not cleaned up by CSV removal)
     if oc get namespace metallb-system &>/dev/null 2>&1; then
@@ -1083,17 +1087,21 @@ function undeploy_nfd() {
     get_kubeconfig
 
     # Delete NodeFeatureDiscovery CR
+    local cr_deleted=true
     if oc get nodefeaturediscovery -n openshift-nfd &>/dev/null 2>&1; then
         log "INFO" "Deleting NodeFeatureDiscovery CRs..."
-        oc delete nodefeaturediscovery --all -n openshift-nfd --ignore-not-found --timeout=120s || {
-            log "WARN" "Failed to delete NodeFeatureDiscovery CRs"
-        }
+        if ! oc delete nodefeaturediscovery --all -n openshift-nfd --ignore-not-found --timeout=120s; then
+            log "WARN" "NFD CR deletion timed out; keeping operator running so the controller can finish"
+            cr_deleted=false
+        fi
     else
         log "INFO" "No NodeFeatureDiscovery CRs found"
     fi
 
-    # Remove OLM operator
-    delete_olm_operator "openshift-nfd" "nfd"
+    # Remove OLM operator only if the CR is gone
+    if [[ "$cr_deleted" == "true" ]]; then
+        delete_olm_operator "openshift-nfd" "nfd"
+    fi
 
     # Delete namespace
     if oc get namespace openshift-nfd &>/dev/null 2>&1; then
@@ -1112,17 +1120,21 @@ function undeploy_argocd() {
     get_kubeconfig
 
     # Delete ArgoCD CR from dpf-operator-system
+    local cr_deleted=true
     if oc get argocd -n dpf-operator-system &>/dev/null 2>&1; then
         log "INFO" "Deleting ArgoCD CR from dpf-operator-system..."
-        oc delete argocd --all -n dpf-operator-system --ignore-not-found --timeout=120s || {
-            log "WARN" "Failed to delete ArgoCD CRs"
-        }
+        if ! oc delete argocd --all -n dpf-operator-system --ignore-not-found --timeout=120s; then
+            log "WARN" "ArgoCD CR deletion timed out; keeping operator running so the controller can finish"
+            cr_deleted=false
+        fi
     else
         log "INFO" "No ArgoCD CRs found in dpf-operator-system"
     fi
 
-    # Remove OLM operator
-    delete_olm_operator "openshift-gitops-operator" "openshift-gitops-operator"
+    # Remove OLM operator only if the CR is gone
+    if [[ "$cr_deleted" == "true" ]]; then
+        delete_olm_operator "openshift-gitops-operator" "openshift-gitops-operator"
+    fi
 
     # Delete the GitOps operator namespace
     if oc get namespace openshift-gitops-operator &>/dev/null 2>&1; then
@@ -1206,11 +1218,13 @@ function undeploy_hosted_cluster() {
     delete_dpf_hcp_provisioner_operator
 
     # Step 3: Wait for HostedCluster to be fully removed
+    local hc_deleted=true
     if oc get hostedcluster -n "${CLUSTERS_NAMESPACE}" &>/dev/null 2>&1; then
         log "INFO" "Waiting for HostedCluster resources to be deleted..."
-        oc wait --for=delete hostedcluster --all -n "${CLUSTERS_NAMESPACE}" --timeout=600s || {
-            log "WARN" "Timeout waiting for HostedCluster deletion"
-        }
+        if ! oc wait --for=delete hostedcluster --all -n "${CLUSTERS_NAMESPACE}" --timeout=600s; then
+            log "WARN" "HostedCluster deletion timed out; keeping HyperShift running so the controller can finish"
+            hc_deleted=false
+        fi
     fi
 
     # Step 4: Clean up hosted cluster kubeconfig
@@ -1220,7 +1234,10 @@ function undeploy_hosted_cluster() {
         rm -f "${kubeconfig_file}"
     fi
 
-    # Step 5: Remove HyperShift operator
+    # Step 5: Remove HyperShift operator (only if HostedCluster is gone)
+    if [[ "$hc_deleted" != "true" ]]; then
+        log "WARN" "Skipping HyperShift removal because HostedCluster is still deleting"
+    else
     case "${HYPERSHIFT_INSTALL_METHOD}" in
         binary)
             log "INFO" "Removing HyperShift operator (binary method)..."
@@ -1266,6 +1283,7 @@ function undeploy_hosted_cluster() {
             fi
             ;;
     esac
+    fi
 
     # Step 6: Remove MetalLB
     undeploy_metallb
