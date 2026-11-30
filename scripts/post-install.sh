@@ -816,14 +816,12 @@ function undeploy_dpu_services() {
 
     get_kubeconfig
 
-    if [ "${DPF_DEPLOYMENT_MODE}" = "zero-trust" ]; then
-        # Zero-trust mode: delete ZT-specific resources
-        if [ -d "${GENERATED_ZT_SERVICE_DIR}" ]; then
-            log "INFO" "Deleting zero-trust service manifests..."
-            oc delete -f "${GENERATED_ZT_SERVICE_DIR}/" --ignore-not-found --timeout=120s || {
-                log "WARN" "Failed to delete some zero-trust service resources"
-            }
-        fi
+    # Delete ZT-specific resources if the directory exists
+    if [ -d "${GENERATED_ZT_SERVICE_DIR}" ]; then
+        log "INFO" "Deleting zero-trust service manifests..."
+        oc delete -f "${GENERATED_ZT_SERVICE_DIR}/" --ignore-not-found --timeout=120s || {
+            log "WARN" "Failed to delete some zero-trust service resources"
+        }
     fi
 
     # Delete DPUDeployment first (triggers DPU de-provisioning)

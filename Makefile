@@ -344,7 +344,14 @@ reset-to-base-cluster:
 	@$(MAKE) undeploy-ovn-injector
 	@$(MAKE) undeploy-dpu-services
 	@$(MAKE) delete-all-workers
+	@$(MAKE) undeploy-hosted-cluster
+	@$(MAKE) undeploy-hypershift
+	@$(MAKE) undeploy-metallb
 	@$(MAKE) undeploy-dpf
+	@$(MAKE) undeploy-cert-manager
+	@$(MAKE) undeploy-nfd
+	@$(MAKE) undeploy-maintenance-operator
+	@$(MAKE) undeploy-argocd
 	@echo ""
 	@echo "================================================================================"
 	@echo "Cluster reset to compact cluster state complete."
@@ -366,9 +373,37 @@ undeploy-ovn-injector:
 undeploy-dpu-services:
 	@$(POST_INSTALL_SCRIPT) undeploy-dpu-services
 
+.PHONY: undeploy-hosted-cluster
+undeploy-hosted-cluster:
+	@$(DPF_SCRIPT) undeploy-hosted-cluster
+
+.PHONY: undeploy-hypershift
+undeploy-hypershift:
+	@$(DPF_SCRIPT) undeploy-hypershift
+
 .PHONY: undeploy-dpf
 undeploy-dpf:
 	@$(DPF_SCRIPT) undeploy-dpf
+
+.PHONY: undeploy-metallb
+undeploy-metallb:
+	@$(DPF_SCRIPT) undeploy-metallb
+
+.PHONY: undeploy-nfd
+undeploy-nfd:
+	@$(DPF_SCRIPT) undeploy-nfd
+
+.PHONY: undeploy-argocd
+undeploy-argocd:
+	@$(DPF_SCRIPT) undeploy-argocd
+
+.PHONY: undeploy-maintenance-operator
+undeploy-maintenance-operator:
+	@$(DPF_SCRIPT) undeploy-maintenance-operator
+
+.PHONY: undeploy-cert-manager
+undeploy-cert-manager:
+	@$(DPF_SCRIPT) undeploy-cert-manager
 
 .PHONY: kubeconfig
 kubeconfig:
@@ -666,12 +701,19 @@ help:
 	@echo "  clean            - Remove generated files"
 	@echo "  clean-all        - Delete libvirt VMs, delete cluster and generated files, power off physical workers (ipmitool)"
 	@echo "                     Set POWER_OFF_WORKERS=false to leave physical workers powered on"
-	@echo "  reset-to-base-cluster  - Remove DPF stack, workers, and return to compact cluster state"
-	@echo "  undeploy-observability - Remove observability stack (Grafana, metrics, dashboards)"
-	@echo "  undeploy-ovn-injector  - Remove OVN resource injector"
-	@echo "  undeploy-dpu-services  - Remove DPU services (DPUDeployment, BFB, configs)"
-	@echo "  delete-all-workers     - Delete all non-control-plane worker nodes"
-	@echo "  undeploy-dpf           - Remove full DPF stack (HyperShift, DPF operator, NFD, ArgoCD, MetalLB, etc.)"
+	@echo "  reset-to-base-cluster      - Remove all DPF components, workers, and prereqs (full reset)"
+	@echo "  undeploy-observability     - Remove observability stack (Grafana, metrics, dashboards)"
+	@echo "  undeploy-ovn-injector      - Remove OVN resource injector"
+	@echo "  undeploy-dpu-services      - Remove DPU services (DPUDeployment, BFB, configs)"
+	@echo "  delete-all-workers         - Delete all non-control-plane worker nodes"
+	@echo "  undeploy-hosted-cluster    - Remove hosted cluster and DPF HCP provisioner"
+	@echo "  undeploy-hypershift        - Remove HyperShift operator"
+	@echo "  undeploy-dpf               - Remove DPF operator and generated CRs"
+	@echo "  undeploy-metallb           - Remove MetalLB operator"
+	@echo "  undeploy-nfd               - Remove NFD operator"
+	@echo "  undeploy-cert-manager      - Remove cert-manager"
+	@echo "  undeploy-argocd            - Remove GitOps/ArgoCD operator"
+	@echo "  undeploy-maintenance-operator - Remove Maintenance Operator"
 	@echo ""
 	@echo "VM Management:"
 	@echo "  create-vms        - Create virtual machines for the cluster"
