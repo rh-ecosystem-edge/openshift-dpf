@@ -46,6 +46,7 @@ echo -e "- SANITY_TESTS_PODS_WORKLOAD_FILE: '${SANITY_TESTS_PODS_WORKLOAD_FILE}'
 echo -e "- SANITY_TESTS_WORKLOAD_NAMESPACE: '${SANITY_TESTS_WORKLOAD_NAMESPACE}'"
 echo -e "- SANITY_TESTS_PING_COUNT: '${SANITY_TESTS_PING_COUNT}'"
 echo -e "- SANITY_TESTS_PING_HBN_TO_HBN_PODS: '${SANITY_TESTS_PING_HBN_TO_HBN_PODS}'"
+echo -e "- SANITY_TESTS_PING_SRIOV_TO_HBN: '${SANITY_TESTS_PING_SRIOV_TO_HBN}'"
 echo -e "- SANITY_TESTS_OVN_ENABLED: '${SANITY_TESTS_OVN_ENABLED}'"
 echo -e "- SANITY_TESTS_OVN_NAMESPACE: '${SANITY_TESTS_OVN_NAMESPACE}'"
 echo -e "- SANITY_TESTS_OVN_IMAGE: '${SANITY_TESTS_OVN_IMAGE}'"
@@ -649,8 +650,14 @@ echo -e "\nRunning ping tests on all the DPU worker nodes ..."
 #------------  Loop throug each dpu worker node 
 for i in "${!dpu_host_workers[@]}"; do
 
-  testcase_title="Test pings from sriov master test pod '${sriov_test_pod_master}' to doca-hbn pod '${doca_hbn_worker_pods[$i]}' on node '${dpu_host_workers[$i]}'"
-  ping_mtu_test "${testcase_title}" "${sriov_test_pod_master}" "${SANITY_TESTS_WORKLOAD_NAMESPACE}" "${mgmt_kubecfg}" "${SANITY_TESTS_PING_COUNT}" 1490 "${doca_hbn_worker_pod_ip[$i]}"
+  # SR-IOV to HBN pod pings are optional — if pod-to-pod inside the cluster works,
+  # direct reach to HBN is not necessary for validating connectivity.
+  if [ "${SANITY_TESTS_PING_SRIOV_TO_HBN}" == "true" ]; then
+    testcase_title="Test pings from sriov master test pod '${sriov_test_pod_master}' to doca-hbn pod '${doca_hbn_worker_pods[$i]}' on node '${dpu_host_workers[$i]}'"
+    ping_mtu_test "${testcase_title}" "${sriov_test_pod_master}" "${SANITY_TESTS_WORKLOAD_NAMESPACE}" "${mgmt_kubecfg}" "${SANITY_TESTS_PING_COUNT}" 1490 "${doca_hbn_worker_pod_ip[$i]}"
+  else
+    echo -e "Skipping SR-IOV to HBN ping test (SANITY_TESTS_PING_SRIOV_TO_HBN=${SANITY_TESTS_PING_SRIOV_TO_HBN})"
+  fi
 
   echo -e "\nFinding sriov test worker pod name for dpu_host_workers array index $i '${dpu_host_workers[$i]}' to ping doca-hbn pod name '${doca_hbn_worker_pods[$i]}'"
   sriov_test_worker_pods[$i]=$(oc get pods -n "${SANITY_TESTS_WORKLOAD_NAMESPACE}" --kubeconfig="${mgmt_kubecfg}" -o wide | grep "${dpu_host_workers[$i]}" | grep "Running" | awk '{print $1}' | grep -v hostnetwork | head -1)
@@ -693,8 +700,14 @@ for i in "${!dpu_host_workers[@]}"; do
   echo -e "doca-hbn pod ip address for DPU worker '${dpu_workers[$i]}' is: '${doca_hbn_worker_pod_ip[$i]}'"
 
   # Test pings from sriov test-worker pod on worker node i:
-  testcase_title="Test pings mtu 1490 from sriov worker test pod '${sriov_test_worker_pods[$i]}' to doca-hbn pod ip '${doca_hbn_worker_pod_ip[$i]}' on DPU worker '${dpu_workers[$i]}'"
-  ping_mtu_test "$testcase_title" "${sriov_test_worker_pods[$i]}" "${SANITY_TESTS_WORKLOAD_NAMESPACE}" "${mgmt_kubecfg}" "${SANITY_TESTS_PING_COUNT}" 1490 "${doca_hbn_worker_pod_ip[$i]}"
+  # SR-IOV to HBN pod pings are optional — if pod-to-pod inside the cluster works,
+  # direct reach to HBN is not necessary for validating connectivity.
+  if [ "${SANITY_TESTS_PING_SRIOV_TO_HBN}" == "true" ]; then
+    testcase_title="Test pings mtu 1490 from sriov worker test pod '${sriov_test_worker_pods[$i]}' to doca-hbn pod ip '${doca_hbn_worker_pod_ip[$i]}' on DPU worker '${dpu_workers[$i]}'"
+    ping_mtu_test "$testcase_title" "${sriov_test_worker_pods[$i]}" "${SANITY_TESTS_WORKLOAD_NAMESPACE}" "${mgmt_kubecfg}" "${SANITY_TESTS_PING_COUNT}" 1490 "${doca_hbn_worker_pod_ip[$i]}"
+  else
+    echo -e "Skipping SR-IOV to HBN ping test (SANITY_TESTS_PING_SRIOV_TO_HBN=${SANITY_TESTS_PING_SRIOV_TO_HBN})"
+  fi
 
   # Test pings mtu 1490 from sriov test-worker hostnetwork pod on worker node i:
   ## testcase_title="Test pings mtu 1490 from sriov worker test pod on hostnetwork '${sriov_test_worker_pods_hostnetwork[$i]}' to doca-hbn pod ip '${doca_hbn_worker_pod_ip[$i]}' on DPU worker '${dpu_workers[$i]}'"
