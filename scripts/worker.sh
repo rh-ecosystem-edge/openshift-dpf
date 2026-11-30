@@ -923,7 +923,7 @@ delete_node() {
 
     if oc get node "$node_name" &>/dev/null; then
         log "INFO" "Deleting Node: $node_name"
-        oc delete node "$node_name"
+        oc delete node "$node_name" || return 1
         log "INFO" "Node $node_name deleted"
     else
         log "INFO" "Node $node_name not found, skipping"
@@ -970,7 +970,7 @@ delete_worker() {
                     | select(.metadata.name | test("^[0-9a-f]{2}-[0-9a-f]{2}-") | not)
                     | .metadata.name' 2>/dev/null)
             local candidate_count
-            candidate_count=$(echo "$candidate_bmhs" | grep -c . 2>/dev/null || echo 0)
+            candidate_count=$(grep -c . <<< "$candidate_bmhs" || true)
             if [[ "$candidate_count" -eq 1 ]]; then
                 bmh_name=$(echo "$candidate_bmhs" | head -1)
                 log "INFO" "BMH hostname not set; matched single non-control-plane BMH: $bmh_name"
@@ -990,17 +990,19 @@ delete_worker() {
         return 1
     fi
 
+    local rc=0
     if [[ -n "$bmh_name" ]]; then
         log "INFO" "Worker mapping - BMH: $bmh_name, Node: ${node_name:-unknown}"
         log "INFO" "Deleting worker BMH: $bmh_name"
-        delete_bmh_with_cleanup "$bmh_name"
+        delete_bmh_with_cleanup "$bmh_name" || rc=1
     fi
 
     if [[ -n "$node_name" ]]; then
-        delete_node "$node_name"
+        delete_node "$node_name" || rc=1
     fi
 
     log "INFO" "Worker ${bmh_name:-$node_name} deletion completed"
+    return "${rc}"
 }
 
 delete_all_workers() {
