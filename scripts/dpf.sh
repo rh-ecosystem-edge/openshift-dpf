@@ -1197,47 +1197,17 @@ function undeploy_cert_manager() {
     log "INFO" "cert-manager removal complete"
 }
 
-function undeploy_hosted_cluster() {
-    log "INFO" "Removing hosted cluster and related components..."
+function undeploy_hypershift() {
+    log "INFO" "Removing HyperShift operator..."
 
     get_kubeconfig
-    ensure_helm_installed
 
-    # Step 1: Uninstall dpu-worker-config before deleting its namespace
-    if helm list -n "${DPF_HCP_PROVISIONER_OPERATOR_NAMESPACE}" | grep -q "^dpu-worker-config[[:space:]]"; then
-        log "INFO" "Uninstalling dpu-worker-config helm release..."
-        helm uninstall dpu-worker-config -n "${DPF_HCP_PROVISIONER_OPERATOR_NAMESPACE}" --wait || {
-            log "WARN" "Failed to uninstall dpu-worker-config helm release"
-        }
-    else
-        log "INFO" "dpu-worker-config helm release not found"
-    fi
-
-    # Step 2: Delete DPFHCPProvisioner (cascades to HostedCluster deletion)
-    # Reuse the existing function which handles CRs, secrets, helm release, CRDs, namespace
-    delete_dpf_hcp_provisioner_operator
-
-    # Step 3: Wait for HostedCluster to be fully removed
-    local hc_deleted=true
+    # Check if HostedCluster is still being deleted
     if oc get hostedcluster -n "${CLUSTERS_NAMESPACE}" &>/dev/null 2>&1; then
-        log "INFO" "Waiting for HostedCluster resources to be deleted..."
-        if ! oc wait --for=delete hostedcluster --all -n "${CLUSTERS_NAMESPACE}" --timeout=600s; then
-            log "WARN" "HostedCluster deletion timed out; keeping HyperShift running so the controller can finish"
-            hc_deleted=false
-        fi
+        log "WARN" "HostedCluster still exists; skipping HyperShift removal so the controller can finish"
+        return 1
     fi
 
-    # Step 4: Clean up hosted cluster kubeconfig
-    local kubeconfig_file="${HOSTED_CLUSTER_NAME}.kubeconfig"
-    if [ -f "${kubeconfig_file}" ]; then
-        log "INFO" "Removing hosted cluster kubeconfig file..."
-        rm -f "${kubeconfig_file}"
-    fi
-
-    # Step 5: Remove HyperShift operator (only if HostedCluster is gone)
-    if [[ "$hc_deleted" != "true" ]]; then
-        log "WARN" "Skipping HyperShift removal because HostedCluster is still deleting"
-    else
     case "${HYPERSHIFT_INSTALL_METHOD}" in
         binary)
             log "INFO" "Removing HyperShift operator (binary method)..."
@@ -1260,7 +1230,6 @@ function undeploy_hosted_cluster() {
             ;;
         mce)
             log "INFO" "Removing HyperShift via MCE..."
-            # Disable hypershift component on MCE
             local mce_name
             mce_name=$(oc get multiclusterengine -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
             if [ -n "${mce_name}" ]; then
@@ -1268,13 +1237,11 @@ function undeploy_hosted_cluster() {
                     -p '{"spec":{"overrides":{"components":[{"name":"hypershift","enabled":false}]}}}' || {
                     log "WARN" "Failed to disable hypershift on MCE"
                 }
-                # Delete the MCE CR
                 log "INFO" "Deleting MultiClusterEngine ${mce_name}..."
                 oc delete multiclusterengine "${mce_name}" --ignore-not-found --timeout=300s || {
                     log "WARN" "Failed to delete MultiClusterEngine CR"
                 }
             fi
-            # Remove MCE operator
             delete_olm_operator "multicluster-engine" "multicluster-engine"
             if oc get namespace multicluster-engine &>/dev/null 2>&1; then
                 oc delete namespace multicluster-engine --ignore-not-found --timeout=180s || {
@@ -1283,12 +1250,53 @@ function undeploy_hosted_cluster() {
             fi
             ;;
     esac
+
+    log "INFO" "HyperShift removal complete"
+}
+
+function undeploy_hosted_cluster() {
+    log "INFO" "Removing hosted cluster and DPF HCP provisioner..."
+
+    get_kubeconfig
+    ensure_helm_installed
+
+    # Uninstall dpu-worker-config before deleting its namespace
+    if helm list -n "${DPF_HCP_PROVISIONER_OPERATOR_NAMESPACE}" | grep -q "^dpu-worker-config[[:space:]]"; then
+        log "INFO" "Uninstalling dpu-worker-config helm release..."
+        helm uninstall dpu-worker-config -n "${DPF_HCP_PROVISIONER_OPERATOR_NAMESPACE}" --wait || {
+            log "WARN" "Failed to uninstall dpu-worker-config helm release"
+        }
+    else
+        log "INFO" "dpu-worker-config helm release not found"
     fi
 
-    # Step 6: Remove MetalLB
-    undeploy_metallb
+    # Delete DPFHCPProvisioner CRs (cascades to HostedCluster deletion via the provisioner controller)
+    if oc get dpfhcpprovisioner -n "${CLUSTERS_NAMESPACE}" &>/dev/null 2>&1; then
+        log "INFO" "Deleting DPFHCPProvisioner CRs..."
+        oc delete dpfhcpprovisioner --all -n "${CLUSTERS_NAMESPACE}" --ignore-not-found --timeout=600s || {
+            log "WARN" "DPFHCPProvisioner CR deletion timed out"
+        }
+    fi
 
-    # Step 7: Clean up clusters namespace if empty
+    # Wait for HostedCluster to be cleaned up by the provisioner controller
+    if oc get hostedcluster -n "${CLUSTERS_NAMESPACE}" &>/dev/null 2>&1; then
+        log "INFO" "Waiting for HostedCluster resources to be deleted..."
+        oc wait --for=delete hostedcluster --all -n "${CLUSTERS_NAMESPACE}" --timeout=600s || {
+            log "WARN" "Timeout waiting for HostedCluster deletion"
+        }
+    fi
+
+    # Remove the rest of the HCP provisioner operator (secrets, helm, CRDs, namespace)
+    delete_dpf_hcp_provisioner_operator
+
+    # Clean up hosted cluster kubeconfig
+    local kubeconfig_file="${HOSTED_CLUSTER_NAME}.kubeconfig"
+    if [ -f "${kubeconfig_file}" ]; then
+        log "INFO" "Removing hosted cluster kubeconfig file..."
+        rm -f "${kubeconfig_file}"
+    fi
+
+    # Clean up clusters namespace if empty
     if oc get namespace "${CLUSTERS_NAMESPACE}" &>/dev/null 2>&1; then
         local resource_count
         resource_count=$(oc get all -n "${CLUSTERS_NAMESPACE}" --no-headers 2>/dev/null | wc -l)
@@ -1306,15 +1314,12 @@ function undeploy_hosted_cluster() {
 }
 
 function undeploy_dpf() {
-    log "INFO" "Starting DPF stack removal (reverse of deploy-dpf)..."
+    log "INFO" "Removing DPF operator..."
 
     get_kubeconfig
     ensure_helm_installed
 
-    # Step 1: Remove hosted cluster, HyperShift, MetalLB
-    undeploy_hosted_cluster
-
-    # Step 2: Delete remaining generated CRs (DPFOperatorConfig, etc.)
+    # Delete generated CRs (DPFOperatorConfig, etc.)
     log "INFO" "Deleting generated DPF manifests..."
     for file in "$GENERATED_DIR"/*.yaml; do
         if [ -f "$file" ] && \
@@ -1328,7 +1333,7 @@ function undeploy_dpf() {
         fi
     done
 
-    # Step 3: Uninstall DPF operator helm release
+    # Uninstall DPF operator helm release
     log "INFO" "Uninstalling DPF Operator helm release..."
     if helm list -n dpf-operator-system | grep -q "^dpf-operator[[:space:]]"; then
         helm uninstall dpf-operator -n dpf-operator-system --wait || {
@@ -1339,13 +1344,7 @@ function undeploy_dpf() {
         log "INFO" "dpf-operator helm release not found"
     fi
 
-    # Step 4: Remove cert-manager
-    undeploy_cert_manager
-
-    # Step 5: Remove NFD
-    undeploy_nfd
-
-    # Step 6: Undo IP forwarding patch (restore default Restricted for host-trusted mode)
+    # Undo IP forwarding patch (restore default Restricted for host-trusted mode)
     if [ "${DPF_DEPLOYMENT_MODE}" != "zero-trust" ]; then
         log "INFO" "Restoring IP forwarding to Restricted..."
         oc patch network.operator.openshift.io cluster --type=merge -p \
@@ -1354,13 +1353,7 @@ function undeploy_dpf() {
         }
     fi
 
-    # Step 7: Remove Maintenance Operator
-    undeploy_maintenance_operator
-
-    # Step 8: Remove ArgoCD / GitOps operator
-    undeploy_argocd
-
-    # Step 9: Delete dpf-operator-system namespace (last, as many components lived here)
+    # Delete dpf-operator-system namespace
     if oc get namespace dpf-operator-system &>/dev/null 2>&1; then
         log "INFO" "Deleting dpf-operator-system namespace..."
         oc delete namespace dpf-operator-system --ignore-not-found --timeout=300s || {
@@ -1368,7 +1361,7 @@ function undeploy_dpf() {
         }
     fi
 
-    log "INFO" "DPF stack removal complete"
+    log "INFO" "DPF operator removal complete"
 }
 
 function delete_dpf_hcp_provisioner_operator() {
@@ -1512,9 +1505,15 @@ function main() {
             undeploy-maintenance-operator)
                 undeploy_maintenance_operator
                 ;;
+            undeploy-cert-manager)
+                undeploy_cert_manager
+                ;;
+            undeploy-hypershift)
+                undeploy_hypershift
+                ;;
             *)
                 log [INFO] "Unknown command: $command"
-                log [INFO] "Available commands: deploy-nfd, deploy-metallb, deploy-argocd, deploy-maintenance-operator, apply-dpf, scale-out-zero-trust-dpus, scale-in-zero-trust-dpus, deploy-hypershift, deploy-dpfhcp, deploy-hosted-cluster, deploy-dpf-hcp-provisioner-operator, delete-dpf-hcp-provisioner-operator, create-dpfhcpprovisioner-secrets, create-dpfhcpprovisioner-cr, undeploy-dpf, undeploy-hosted-cluster, undeploy-metallb, undeploy-nfd, undeploy-argocd, undeploy-maintenance-operator"
+                log [INFO] "Available commands: deploy-nfd, deploy-metallb, deploy-argocd, deploy-maintenance-operator, apply-dpf, scale-out-zero-trust-dpus, scale-in-zero-trust-dpus, deploy-hypershift, deploy-dpfhcp, deploy-hosted-cluster, deploy-dpf-hcp-provisioner-operator, delete-dpf-hcp-provisioner-operator, create-dpfhcpprovisioner-secrets, create-dpfhcpprovisioner-cr, undeploy-dpf, undeploy-hosted-cluster, undeploy-hypershift, undeploy-metallb, undeploy-nfd, undeploy-argocd, undeploy-maintenance-operator, undeploy-cert-manager"
                 exit 1
                 ;;
         esac
