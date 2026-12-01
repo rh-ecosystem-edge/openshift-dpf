@@ -43,6 +43,7 @@ spec:
                 bgp_peer_group: hbn
                 vrf1: RED
                 vrf2: BLUE
+                vlan2: 21
                 l2vni1: 10010
                 l2vni2: 10020
                 l3vni1: 100001

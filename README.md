@@ -62,8 +62,13 @@ Complete these manual steps on every DPU BMC before running `make all-zt`:
    `WORKER_2_DPU_BMC_IPS=10.6.136.34,10.6.136.35` for a host with two DPUs.
    Every address must be inside the discovery range, and each host with DPUs
    needs `WORKER_<N>_DPU=true` and its `WORKER_<N>_BMC_*` values. Hosts 1-5
-   are supported, since the HBN VLANs and BGP AS numbers are derived from
-   `N`. DPU serials are not required: discovery reads them from the DPU BMC.
+   are supported. HBN derives the RED boot VLAN and BGP AS numbers from `N`.
+   Discovery reads the DPU serials from the DPU BMC.
+
+Every DPU uses VLAN `21` for the worker-facing BLUE network, with a separate
+BLUE subnet allocated per DPU. When applying the updated HBN configuration to
+an existing deployment, configure the worker-facing BLUE VLAN interfaces to
+use tag `21`.
 
 Discovery does not create `DPUNode` resources (`skipDPUNodeDiscovery: true`).
 The automation creates one `DPUNode` per host, `dpu-node-worker-<N>`, that

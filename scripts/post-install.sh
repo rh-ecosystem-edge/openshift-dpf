@@ -77,7 +77,7 @@ function prepare_zero_trust_service_manifests() {
     get_kubeconfig
 
     local dpu_values=""
-    local dpu_entry host bmc_ip device position vlan1 vlan2 autonomous_system
+    local dpu_entry host bmc_ip device position vlan1 autonomous_system
     while IFS= read -r host; do
         position=0
         while IFS= read -r bmc_ip; do
@@ -87,17 +87,16 @@ function prepare_zero_trust_service_manifests() {
                 return 1
             fi
 
-            # WORKER_1 -> VLANs 11/21, AS 65101; WORKER_2 -> VLANs 12/22, AS 65201.
-            # Additional DPUs of a host keep its VLANs and take the next AS
+            # WORKER_1 -> RED VLAN 11, AS 65101; WORKER_2 -> RED VLAN 12, AS 65201.
+            # Additional DPUs of a host keep its RED VLAN and take the next AS
             # numbers in DPU BMC IP order, since every DPU needs its own BGP AS.
             vlan1=$((10 + host))
-            vlan2=$((20 + host))
             autonomous_system=$((65001 + (host * 100) + position))
             position=$((position + 1))
 
             printf -v dpu_entry \
-                '            - hostnamePattern: "%s-%s*"\n              values:\n                vlan1: %d\n                vlan2: %d\n                bgp_autonomous_system: %d' \
-                "$(zero_trust_dpu_node_name "${host}")" "${device}" "${vlan1}" "${vlan2}" "${autonomous_system}"
+                '            - hostnamePattern: "%s-%s*"\n              values:\n                vlan1: %d\n                bgp_autonomous_system: %d' \
+                "$(zero_trust_dpu_node_name "${host}")" "${device}" "${vlan1}" "${autonomous_system}"
             if [ -n "${dpu_values}" ]; then
                 dpu_values+=$'\n'
             fi
