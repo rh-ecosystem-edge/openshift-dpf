@@ -15,7 +15,7 @@ import (
 	"github.com/openshift-dpf/test/utils"
 )
 
-var _ = Describe("Sanity Tests", Label("sanity"), Ordered, func() {
+var _ = Describe("Sanity Tests", Label("sanity", "smoke"), Ordered, func() {
 	var (
 		hbnPods      []PodInfo
 		workloadPods *WorkloadPods

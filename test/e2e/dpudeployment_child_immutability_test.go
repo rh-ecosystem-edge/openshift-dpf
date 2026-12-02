@@ -18,7 +18,7 @@ import (
 // Validates that the DPUDeployment reconciliation loop reverts direct modifications
 // to its managed child objects (DPUService, DPUServiceChain, DPUSet). Each child
 // is patched individually; the test asserts the change is undone without downtime.
-var _ = Describe("TC-DPUD-005: Child Objects Immutability During Updates", Label("dpudeployment-lifecycle", "dpudeployment-child-immutability"), Ordered, func() {
+var _ = Describe("TC-DPUD-005: Child Objects Immutability During Updates", Label("dpudeployment-lifecycle", "dpudeployment-child-immutability", "smoke"), Ordered, func() {
 
 	BeforeAll(func() {
 		if dpfInput.NumberOfDPUNodes == 0 {

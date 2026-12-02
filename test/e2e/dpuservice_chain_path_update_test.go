@@ -332,7 +332,7 @@ func getDPUServiceChainByName(name string) *dpuservicev1.DPUServiceChain {
 // pairing (old flows/cookie gone, new cookie owns the new flows), BGP
 // re-establishes on the HBN interfaces, and traffic keeps flowing
 // throughout. The original wiring is restored at the end.
-var _ = Describe("TC-SVC-003: Service Chain Path Update", Label("dpuservice", "service-chain-path-update"), Ordered, func() {
+var _ = Describe("TC-SVC-003: Service Chain Path Update", Label("dpuservice", "service-chain-path-update", "smoke"), Ordered, func() {
 	var (
 		originalSwitches []dpuservicev1.DPUDeploymentSwitch
 		uplinkSwitches   []uplinkSwitch

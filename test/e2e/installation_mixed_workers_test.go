@@ -30,7 +30,7 @@ import (
 //
 // Verifies that DPF correctly scopes DPU provisioning and services to DPU-enabled host
 // worker nodes only, leaving regular (non-DPU) workers untouched and fully schedulable.
-var _ = Describe("TC-INST-003: Validate DPF on OCP Operates a Cluster with a Mix of DPU Workers and Non-DPU Workers", Label("deployment", "installation-mixed-workers"), Ordered, func() {
+var _ = Describe("TC-INST-003: Validate DPF on OCP Operates a Cluster with a Mix of DPU Workers and Non-DPU Workers", Label("deployment", "installation-mixed-workers", "smoke"), Ordered, func() {
 	var (
 		existingWorkerNames      map[string]struct{}
 		temporaryWorkerNodeNames map[string]struct{}

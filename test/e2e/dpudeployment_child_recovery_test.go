@@ -21,7 +21,7 @@ import (
 // Verifies the DPUDeployment reconciliation loop: deleting owned child objects
 // (DPUServiceChain, DPUSet, DPUService) one type at a time triggers automatic
 // recreation with the same properties. DPUs are not reprovisioned.
-var _ = Describe("TC-DPUD-004: System Recovery After Deletion of Child Objects", Label("dpudeployment-lifecycle", "dpudeployment-child-recovery"), Ordered, func() {
+var _ = Describe("TC-DPUD-004: System Recovery After Deletion of Child Objects", Label("dpudeployment-lifecycle", "dpudeployment-child-recovery", "smoke"), Ordered, func() {
 
 	BeforeAll(func() {
 		if dpfInput.NumberOfDPUNodes == 0 {
