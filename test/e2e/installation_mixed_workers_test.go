@@ -116,7 +116,7 @@ var _ = Describe("TC-INST-003: Validate DPF on OCP Operates a Cluster with a Mix
 				if hasDPUEnabledLabel(worker) {
 					continue
 				}
-				if isNodeReady(worker) {
+				if utils.IsNodeReady(worker) {
 					newRegularReadyWorkers = append(newRegularReadyWorkers, worker)
 				}
 			}
@@ -348,11 +348,6 @@ func hasNonDPUWorker(workers []corev1.Node) bool {
 	return false
 }
 
-func hasDPUEnabledLabel(node corev1.Node) bool {
-	_, enabled := node.Labels[utils.DPUEnabledLabel]
-	return enabled
-}
-
 func recordTemporaryWorkerNodes(
 	workers []corev1.Node,
 	existingWorkerNames map[string]struct{},
@@ -368,15 +363,6 @@ func recordTemporaryWorkerNodes(
 		// Record the Node as soon as it registers, even if it is not Ready yet.
 		temporaryWorkerNodeNames[worker.Name] = struct{}{}
 	}
-}
-
-func isNodeReady(node corev1.Node) bool {
-	for _, condition := range node.Status.Conditions {
-		if condition.Type == corev1.NodeReady && condition.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
 }
 
 func sortedWorkerNames(names map[string]struct{}) []string {

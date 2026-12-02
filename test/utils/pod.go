@@ -136,3 +136,48 @@ func FindPodOnNode(pods []corev1.Pod, nodeName string) *corev1.Pod {
 	}
 	return nil
 }
+
+// PodReadinessProblems reports why a pod is not Running and fully Ready.
+func PodReadinessProblems(pod *corev1.Pod) []string {
+	if pod == nil {
+		return []string{"pod does not exist"}
+	}
+	var problems []string
+	if pod.DeletionTimestamp != nil {
+		problems = append(problems, "terminating")
+	}
+	if pod.Status.Phase != corev1.PodRunning {
+		problems = append(problems, fmt.Sprintf("phase=%s", pod.Status.Phase))
+	}
+
+	podReady := false
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+			podReady = true
+			break
+		}
+	}
+	if !podReady {
+		problems = append(problems, "Ready=False")
+	}
+
+	if len(pod.Status.ContainerStatuses) == 0 {
+		problems = append(problems, "no container statuses")
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if !status.Ready {
+			problems = append(problems, fmt.Sprintf("container=%s ready=false restarts=%d",
+				status.Name, status.RestartCount))
+		}
+	}
+	return problems
+}
+
+// ListPodsOnNode lists pods from every namespace assigned to nodeName.
+func ListPodsOnNode(ctx context.Context, c client.Client, nodeName string) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.MatchingFields{"spec.nodeName": nodeName}); err != nil {
+		return nil, fmt.Errorf("list pods on node %s: %w", nodeName, err)
+	}
+	return pods.Items, nil
+}

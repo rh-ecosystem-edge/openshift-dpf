@@ -100,26 +100,7 @@ func podUIDsAbsentFromBaseline(baseline, current map[string]map[types.UID]bool) 
 // podIsReady reports whether a pod is Running, not terminating, PodReady, and
 // has no unready containers.
 func podIsReady(pod *corev1.Pod) bool {
-	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
-		return false
-	}
-
-	readyCondition := false
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-			readyCondition = true
-			break
-		}
-	}
-	if !readyCondition || len(pod.Status.ContainerStatuses) == 0 {
-		return false
-	}
-	for _, status := range pod.Status.ContainerStatuses {
-		if !status.Ready {
-			return false
-		}
-	}
-	return true
+	return len(utils.PodReadinessProblems(pod)) == 0
 }
 
 // PodInfo contains a pod's name, namespace, node, and IP.
@@ -303,6 +284,11 @@ type WorkloadPods struct {
 	HostNetWorkers []corev1.Pod
 }
 
+func hasDPUEnabledLabel(node corev1.Node) bool {
+	_, enabled := node.Labels[utils.DPUEnabledLabel]
+	return enabled
+}
+
 func discoverWorkloadPods(ctx context.Context, c client.Client, namespace string, dpuHostNodes []corev1.Node) (*WorkloadPods, error) {
 	masterPods, err := utils.GetRunningPods(ctx, c, namespace, map[string]string{"app": "sriov-test-master"})
 	if err != nil {
@@ -354,7 +340,7 @@ func findOVNNodePodOnNode(nodeName string) (*corev1.Pod, error) {
 	}
 	for i := range podList.Items {
 		if podList.Items[i].Spec.NodeName == nodeName &&
-			len(ovnKPodReadinessProblems(&podList.Items[i])) == 0 {
+			len(utils.PodReadinessProblems(&podList.Items[i])) == 0 {
 			return &podList.Items[i], nil
 		}
 	}

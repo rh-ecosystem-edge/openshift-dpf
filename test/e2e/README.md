@@ -47,6 +47,7 @@ Go provides the test runner. Ginkgo and Gomega provide the framework for organiz
 | --- | --- |
 | `k8s.io/client-go` | Its `clientcmd` package reads each kubeconfig and returns a `*rest.Config` with the API server address, authentication, and TLS settings. Its typed clientsets (`mgmtClientset`, `hostedClientset`) provide API-group methods for built-in resources, such as `CoreV1().Pods(namespace)`. |
 | `sigs.k8s.io/controller-runtime` | `cluster.go` passes the `*rest.Config` returned by `client-go` to controller-runtime’s `client.New`, which creates `mgmtClient` or `hostedClient`. Both expose one `Get`, `List`, and `Patch` API for built-in objects like Nodes and for custom resources like `DPUDeployment` registered in the scheme. |
+| `k8s.io/kubectl/pkg/...` | Go libraries shared with `kubectl` commands. For example, `test/utils/node.go` uses `pkg/drain` for pod filtering and eviction. |
 | `github.com/nvidia/doca-platform/api/...` | Provides typed DPF resources such as `DPUDeployment`, `DPUService`, and `DPFOperatorConfig`. The separate upstream `test/e2e` package supplies reusable validation functions for the suite. |
 | Ginkgo and Gomega | Ginkgo provides a behavior-driven testing DSL written in Go. `Describe` groups scenarios, `It` defines a spec, and `By` narrates its steps. Gomega supplies assertions such as `Expect` and `Eventually`. [Ginkgo guide](https://onsi.github.io/ginkgo/) |
 
@@ -129,6 +130,7 @@ Use `-ginkgo.label-filter=<label>` or `E2E_GO_LABEL_FILTER=<label> make test-go-
 | `TC-DPUD` | `dpudeployment-lifecycle` | Shared suite includes TC-DPUD-001–006 in the internal coverage mapping; individual selectors exist for 002, 004, 005, and 006. TC-DPUD-003 has no individual spec/label in this checkout. |
 | `TC-SVC` | `dpuservice` | Confirmed mapping is TC-SVC-001–003. TC-SVC-004 has an implementation/label in the tree, but is not part of the confirmed coverage mapping. |
 | `TC-MTU` | `mtu` | TC-MTU-003 has both the suite label and `mtu-controlplane`. |
+| `TC-RES` | `resiliency` | TC-RES-013 cordons and drains one management DPU host worker and verifies recovery. Select it with `resiliency-worker-cordon-drain`. |
 | `TC-LOG` | `dpfctl`, `AfterSuite`, and Prow post steps | Includes local diagnostics and CI artifact collection. |
 | `TC-NET` | Prow network-tests job | Current generated commands are platform-specific (`network-doca4`/`network-doca8`). |
 | `TC-CONF` | Prow conformance job | TC-CONF-001 is selected with the platform-specific conformance job. |
