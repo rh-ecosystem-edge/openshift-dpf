@@ -20,6 +20,11 @@ RUN dnf install -y --allowerasing findutils gettext git golang jq make openssh-c
 # Copying helm binary
 COPY --from=helm-cli /usr/bin/helm /usr/bin/helm
 
+# Install kube-burner-ocp
+ARG KUBE_BURNER_OCP_VERSION=1.13.2
+RUN curl -sL "https://github.com/kube-burner/kube-burner-ocp/releases/download/v${KUBE_BURNER_OCP_VERSION}/kube-burner-ocp-V${KUBE_BURNER_OCP_VERSION}-linux-x86_64.tar.gz" | \
+    tar xz -C /usr/bin kube-burner-ocp
+
 # Install aicli
 RUN pip3 install aicli
 
