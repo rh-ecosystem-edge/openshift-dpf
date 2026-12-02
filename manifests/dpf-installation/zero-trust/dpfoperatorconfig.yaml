@@ -5,6 +5,8 @@ metadata:
   namespace: dpf-operator-system
 spec:
   deploymentMode: zero-trust
+  imagePullSecrets:
+    - dpf-pull-secret
   <FLANNEL_CONFIG>
   dpuDetector:
     disable: true
