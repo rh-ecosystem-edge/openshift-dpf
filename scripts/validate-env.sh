@@ -223,8 +223,9 @@ validate_zero_trust_mode() {
         echo "ERROR: Zero Trust validation requires DPF_DEPLOYMENT_MODE=zero-trust" >&2
         return 1
     fi
-    if [ "${HYPERSHIFT_INSTALL_METHOD:-}" != "binary" ]; then
-        echo "ERROR: Zero Trust installation requires HYPERSHIFT_INSTALL_METHOD=binary" >&2
+    if [ "${HYPERSHIFT_INSTALL_METHOD:-}" != "binary" ] &&
+       [ "${HYPERSHIFT_INSTALL_METHOD:-}" != "mce" ]; then
+        echo "ERROR: Zero Trust installation requires HYPERSHIFT_INSTALL_METHOD=binary or mce (got '${HYPERSHIFT_INSTALL_METHOD:-}')" >&2
         return 1
     fi
     validate_zero_trust_redfish_configuration || return 1
@@ -300,6 +301,218 @@ validate_aicli() {
         echo "Error: aicli list clusters failed. Check token at ${AICLI_HOME}/.aicli/offlinetoken.txt and connectivity." >&2
         exit 1
     fi
+}
+
+# -----------------------------------------------------------------------------
+# Zero Trust tenant HostedCluster (make deploy-zt-tenant-cluster)
+# -----------------------------------------------------------------------------
+
+is_valid_dns_label() {
+    local value="$1"
+    [ "${#value}" -le 63 ] && [[ "${value}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]
+}
+
+is_valid_dns_subdomain() {
+    local value="$1"
+    [ "${#value}" -le 253 ] &&
+        [[ "${value}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]
+}
+
+is_valid_ipv4_cidr() {
+    local cidr="$1" prefix
+    case "${cidr}" in
+        */*) ;;
+        *) return 1 ;;
+    esac
+    prefix="${cidr##*/}"
+    [[ "${prefix}" =~ ^[0-9]{1,2}$ ]] || return 1
+    [ "$((10#${prefix}))" -le 32 ] || return 1
+    _ipv4_to_integer "${cidr%/*}" >/dev/null
+}
+
+# Resolve the SSH public key used as InfraEnv.sshAuthorizedKey. Echoes the path
+# on success; the diagnostic goes to stderr because callers capture stdout.
+_tenant_ssh_key_path() {
+    local key_path="${SSH_PUBLIC_KEY_FILE:-${SSH_KEY:-}}"
+    # Tilde is not expanded for quoted values sourced from .env.
+    key_path="${key_path/#\~/${HOME}}"
+    if [ -z "${key_path}" ] || [ ! -f "${key_path}" ]; then
+        echo "ERROR: SSH public key not found (set SSH_KEY or SSH_PUBLIC_KEY_FILE to a .pub path)" >&2
+        return 1
+    fi
+    if [[ "${key_path}" != *.pub ]]; then
+        # Same rule as ensure_ssh_key_in_home: this file becomes InfraEnv
+        # sshAuthorizedKey, so a private key must never be used here.
+        echo "ERROR: SSH key '${key_path}' is not a .pub file (set SSH_KEY or SSH_PUBLIC_KEY_FILE to the public key)" >&2
+        return 1
+    fi
+    echo "${key_path}"
+}
+
+# Two kubeconfigs that resolve to the same file would clobber each other, so
+# every derived cluster needs its own path.
+_require_distinct_kubeconfigs() {
+    local a="$1" a_label="$2" b="$3" b_label="$4"
+    [ -n "${a}" ] && [ -n "${b}" ] || return 0
+    if [ "$(_canonicalize_path "${a}")" = "$(_canonicalize_path "${b}")" ]; then
+        echo "Error: ${a_label} '${a}' must differ from ${b_label} '${b}'" >&2
+        return 1
+    fi
+}
+
+validate_zt_tenant_configuration() {
+    local host dpu_count variable kc_dir
+
+    if [ "${DPF_DEPLOYMENT_MODE:-}" != "zero-trust" ]; then
+        echo "ERROR: deploy-zt-tenant-cluster requires DPF_DEPLOYMENT_MODE=zero-trust" >&2
+        return 1
+    fi
+    if [ "${HYPERSHIFT_INSTALL_METHOD:-}" != "mce" ]; then
+        echo "ERROR: deploy-zt-tenant-cluster requires HYPERSHIFT_INSTALL_METHOD=mce (shared MCE HyperShift + Assisted); set it in .env (the generated default)" >&2
+        return 1
+    fi
+
+    # The tenant flow writes ZT_TENANT_KUBECONFIG at the end of the install, so
+    # pointing it at the management or DPU hosted kubeconfig would clobber that
+    # file. Checked here and not in env.sh's shared block: a host-trusted .env
+    # (and clean-all) never writes the tenant kubeconfig and must accept a
+    # ZT_TENANT_KUBECONFIG that happens to equal the management path.
+    _require_distinct_kubeconfigs "${KUBECONFIG}" "Management KUBECONFIG" \
+        "${ZT_TENANT_KUBECONFIG}" "tenant kubeconfig" || return 1
+    _require_distinct_kubeconfigs "${HOSTED_KUBECONFIG}" "DPU hosted kubeconfig" \
+        "${ZT_TENANT_KUBECONFIG}" "tenant kubeconfig" || return 1
+
+    # Names: they become namespaces, object names and label values. HyperShift
+    # prefixes the API/ingress hosts with the cluster name, so the tenant base
+    # domain may equal BASE_DOMAIN.
+    if ! is_valid_dns_label "${ZT_TENANT_CLUSTER_NAME:-}"; then
+        echo "ERROR: ZT_TENANT_CLUSTER_NAME '${ZT_TENANT_CLUSTER_NAME:-}' must be a lowercase DNS-1123 label (<=63 chars); it is used in the agent namespace ${CLUSTERS_NAMESPACE}-<name>" >&2
+        return 1
+    fi
+    if [ "${ZT_TENANT_CLUSTER_NAME}" = "${HOSTED_CLUSTER_NAME:-}" ]; then
+        echo "ERROR: ZT_TENANT_CLUSTER_NAME must differ from HOSTED_CLUSTER_NAME '${HOSTED_CLUSTER_NAME:-}' (namespace and kubeconfig collision)" >&2
+        return 1
+    fi
+    if ! is_valid_dns_subdomain "${ZT_TENANT_BASE_DOMAIN:-}"; then
+        echo "ERROR: ZT_TENANT_BASE_DOMAIN '${ZT_TENANT_BASE_DOMAIN:-}' must be a lowercase DNS name without a scheme or trailing dot" >&2
+        return 1
+    fi
+    for variable in ZT_TENANT_PULL_SECRET_NAME ZT_TENANT_NODEPOOL_NAME ZT_TENANT_INFRAENV_NAME; do
+        if ! is_valid_dns_label "${!variable:-}"; then
+            echo "ERROR: ${variable} '${!variable:-}' must be a lowercase DNS-1123 label (<=63 chars)" >&2
+            return 1
+        fi
+    done
+    # Label keys may omit the DNS prefix (default here includes one).
+    if [[ ! "${ZT_TENANT_AGENT_LABEL_KEY:-}" =~ ^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$ ]]; then
+        echo "ERROR: ZT_TENANT_AGENT_LABEL_KEY '${ZT_TENANT_AGENT_LABEL_KEY:-}' must be a valid label key (name or prefix/name, e.g. openshift-dpf.io/zt-tenant-cluster)" >&2
+        return 1
+    fi
+
+    for variable in ZT_TENANT_CLUSTER_NETWORK_CIDR ZT_TENANT_SERVICE_NETWORK_CIDR; do
+        if ! is_valid_ipv4_cidr "${!variable:-}"; then
+            echo "ERROR: ${variable} '${!variable:-}' must be a valid IPv4 CIDR (e.g. 10.128.0.0/14)" >&2
+            return 1
+        fi
+    done
+
+    # Only the two architectures with public RHCOS live ISO artifacts are
+    # supported; there is no multi-arch discovery image.
+    case "${ZT_TENANT_RHCOS_CPU_ARCHITECTURE}" in
+        x86_64 | amd64 | aarch64 | arm64) ;;
+        *)
+            echo "ERROR: ZT_TENANT_RHCOS_CPU_ARCHITECTURE '${ZT_TENANT_RHCOS_CPU_ARCHITECTURE}' must be x86_64 or aarch64 (arm64)" >&2
+            return 1
+            ;;
+    esac
+
+    # env.sh trims an explicit value to major.minor (4.22.0 -> 4.22).
+    if [ -n "${ZT_TENANT_OPENSHIFT_VERSION_MINOR:-}" ] &&
+        [[ ! "${ZT_TENANT_OPENSHIFT_VERSION_MINOR}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        echo "ERROR: ZT_TENANT_OPENSHIFT_VERSION_MINOR '${ZT_TENANT_OPENSHIFT_VERSION_MINOR}' must be major.minor (e.g. 4.22)" >&2
+        return 1
+    fi
+
+    # A partial explicit set would silently skip the mirror autofill in env.sh;
+    # require all three or none.
+    if [ -n "${ZT_TENANT_RHCOS_ISO_URL:-}" ] || [ -n "${ZT_TENANT_RHCOS_ROOTFS_URL:-}" ] ||
+        [ -n "${ZT_TENANT_RHCOS_VERSION:-}" ]; then
+        if [ -z "${ZT_TENANT_RHCOS_ISO_URL:-}" ] || [ -z "${ZT_TENANT_RHCOS_ROOTFS_URL:-}" ] ||
+            [ -z "${ZT_TENANT_RHCOS_VERSION:-}" ]; then
+            echo "ERROR: ZT_TENANT_RHCOS_ISO_URL, ZT_TENANT_RHCOS_ROOTFS_URL and ZT_TENANT_RHCOS_VERSION must be set together" >&2
+            return 1
+        fi
+    fi
+
+    for variable in ZT_TENANT_RHCOS_ISO_URL ZT_TENANT_RHCOS_ROOTFS_URL; do
+        if [ -n "${!variable:-}" ] && [[ ! "${!variable}" =~ ^https?:// ]]; then
+            echo "ERROR: ${variable} '${!variable}' must be an http(s) URL" >&2
+            return 1
+        fi
+    done
+
+    # The AgentServiceConfig osImage needs all four; env.sh fills them from the
+    # mirror for make deploy-zt-tenant-cluster when none are set in .env.
+    for variable in ZT_TENANT_RHCOS_ISO_URL ZT_TENANT_RHCOS_ROOTFS_URL ZT_TENANT_RHCOS_VERSION ZT_TENANT_OPENSHIFT_VERSION_MINOR; do
+        if [ -z "${!variable:-}" ]; then
+            echo "ERROR: ${variable} is required for the tenant AgentServiceConfig osImage (no mirror autofill for architecture '${ZT_TENANT_RHCOS_CPU_ARCHITECTURE}')" >&2
+            return 1
+        fi
+    done
+
+    export ZT_TENANT_OCP_RELEASE_IMAGE="${ZT_TENANT_OCP_RELEASE_IMAGE:-${OCP_RELEASE_IMAGE}}"
+    if [ -z "${ZT_TENANT_OCP_RELEASE_IMAGE:-}" ]; then
+        echo "ERROR: OCP_RELEASE_IMAGE is required for tenant HostedCluster (set OPENSHIFT_VERSION, PAYLOAD_URL, or OCP_RELEASE_IMAGE in .env)" >&2
+        return 1
+    fi
+
+    if [ -z "${ETCD_STORAGE_CLASS:-}" ]; then
+        echo "ERROR: ETCD_STORAGE_CLASS is required for the tenant HostedCluster etcd (resolved from STORAGE_TYPE; set it explicitly when SKIP_DEPLOY_STORAGE=true)" >&2
+        return 1
+    fi
+
+    if [ -z "${ZT_TENANT_KUBECONFIG:-}" ]; then
+        echo "ERROR: ZT_TENANT_KUBECONFIG is required (path the tenant kubeconfig is written to)" >&2
+        return 1
+    fi
+    if [ -d "${ZT_TENANT_KUBECONFIG}" ]; then
+        echo "ERROR: ZT_TENANT_KUBECONFIG '${ZT_TENANT_KUBECONFIG}' is a directory" >&2
+        return 1
+    fi
+    kc_dir="$(dirname "${ZT_TENANT_KUBECONFIG}")"
+    if [ ! -d "${kc_dir}" ]; then
+        echo "ERROR: ZT_TENANT_KUBECONFIG directory '${kc_dir}' does not exist (the tenant kubeconfig is written there at the end of the install)" >&2
+        return 1
+    fi
+    if [ ! -w "${kc_dir}" ]; then
+        echo "ERROR: ZT_TENANT_KUBECONFIG directory '${kc_dir}' is not writable" >&2
+        return 1
+    fi
+
+    dpu_count=0
+    while IFS= read -r host; do
+        dpu_count=$((dpu_count + 1))
+    done < <(list_zero_trust_dpu_hosts)
+
+    if [ "${dpu_count}" -lt 1 ]; then
+        echo "ERROR: No Zero Trust DPU hosts (WORKER_<N>_DPU_BMC_IPS); cannot derive tenant worker count" >&2
+        return 1
+    fi
+
+    while IFS= read -r host; do
+        for variable in "WORKER_${host}_BMC_IP" "WORKER_${host}_BMC_USER" "WORKER_${host}_BMC_PASSWORD" "WORKER_${host}_BOOT_MAC" "WORKER_${host}_ROOT_DEVICE"; do
+            if [ -z "${!variable:-}" ]; then
+                echo "ERROR: Missing ${variable} for tenant BareMetalHost (same BMC as DPU host ${host})" >&2
+                return 1
+            fi
+        done
+    done < <(list_zero_trust_dpu_hosts)
+
+    # The InfraEnv/HostedCluster needs an SSH public key; fail here instead of
+    # after the control plane has been created.
+    _tenant_ssh_key_path >/dev/null || return 1
+
+    echo "OK  Tenant cluster configuration validation passed"
 }
 
 validate_deployment_mode() {
