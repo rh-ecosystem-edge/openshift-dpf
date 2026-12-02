@@ -58,7 +58,7 @@ Before adding or changing labels, identify the test-plan ID and use `test/e2e/TE
 
 Document the case selector, all shared suite selectors, and relevant operational labels in `test/e2e/TEST_PLAN_COVERAGE.md`, including whether a selector covers multiple cases. Keep `test/e2e/README.md` as the concise family/runner index and add a family there only when the available run path changes.
 
-For example, `installation-mixed-workers` selects TC-INST-003 and `deployment` selects its broader suite.
+For example, TC-RES-013 uses `resiliency-worker-cordon-drain` for the individual case, `resiliency` for the suite, and `disruptive` and `smoke` as operational labels. Use `E2E_GO_LABEL_FILTER="resiliency-worker-cordon-drain" make test-go-e2e` to select that case alone.
 
 ## Design the test
 

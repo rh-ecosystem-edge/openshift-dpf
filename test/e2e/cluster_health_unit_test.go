@@ -132,7 +132,7 @@ func TestOVNKPodReadinessProblems(t *testing.T) {
 				tt.mutate(pod)
 			}
 
-			problems := ovnKPodReadinessProblems(pod)
+			problems := utils.PodReadinessProblems(pod)
 			if tt.wantProblem == "" {
 				if len(problems) != 0 {
 					t.Fatalf("healthy pod reported problems: %v", problems)
