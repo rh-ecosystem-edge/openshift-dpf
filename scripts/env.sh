@@ -3,8 +3,8 @@
 # Exit on error
 set -e
 
-# Prevent double sourcing
-if [ -n "${ENV_SH_SOURCED:-}" ]; then
+# Prevent double sourcing (return only when sourced; direct invocations still run subcommands)
+if [ -n "${ENV_SH_SOURCED:-}" ] && [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
     return 0
 fi
 export ENV_SH_SOURCED=1
@@ -174,6 +174,26 @@ resolve_dpf_storage_class() {
     fi
 }
 
+# Canonicalize a path portably: `readlink -m` is GNU-only (BSD readlink and
+# realpath on macOS reject it and require the file to exist). Resolve the file
+# when it exists, else canonicalize its parent directory.
+canonical_path() {
+    local p="$1" dir
+    if [ -e "${p}" ]; then
+        readlink -f "${p}" 2>/dev/null && return 0
+    fi
+    case "${p}" in
+        /*) ;;
+        *) p="${PWD}/${p}" ;;
+    esac
+    dir="$(dirname "${p}")"
+    if [ -d "${dir}" ]; then
+        dir="$(cd "${dir}" && pwd -P)"
+        p="${dir%/}/$(basename "${p}")"
+    fi
+    printf '%s\n' "${p}"
+}
+
 # Print the indexes of the hosts whose WORKER_<N>_DPU_BMC_IPS lists at least one
 # DPU, in numeric order. Additional numbered variables can be supplied through
 # .env, the process environment, or the make command line.
@@ -203,6 +223,66 @@ list_zero_trust_host_dpu_bmc_ips() {
 
 zero_trust_dpu_node_name() {
     echo "dpu-node-worker-$1"
+}
+
+# Deployment-configuration checks abort the run on a partial or stale .env.
+# clean-all tears down whatever a previous run left behind (including a run
+# that failed mid-way), so cleanup.sh sets SKIP_DEPLOYMENT_VALIDATION=true
+# before sourcing this file. Values are still computed; only the checks skip.
+_deployment_validation_enabled() {
+    [ "${SKIP_DEPLOYMENT_VALIDATION:-false}" != "true" ]
+}
+
+# Assisted Installer RHCOS artifacts for the tenant InfraEnv. Resolution only:
+# validate_zt_tenant_configuration (validate-env.sh) checks the result.
+# Only x86_64 and aarch64 are supported: there is no multi-arch RHCOS live ISO
+# for Assisted discovery, and the tenant workers are one of those two builds.
+_tenant_resolve_rhcos_artifacts() {
+    local mirror_arch
+
+    case "${ZT_TENANT_RHCOS_CPU_ARCHITECTURE}" in
+        x86_64 | amd64)
+            ZT_TENANT_RHCOS_OSIMAGE_ARCH=x86_64
+            ZT_TENANT_NODEPOOL_ARCH=amd64
+            mirror_arch=x86_64
+            ;;
+        aarch64 | arm64)
+            ZT_TENANT_RHCOS_OSIMAGE_ARCH=arm64
+            ZT_TENANT_NODEPOOL_ARCH=arm64
+            mirror_arch=aarch64
+            ;;
+        *)
+            # validate_zt_tenant_configuration reports the invalid value.
+            ZT_TENANT_RHCOS_OSIMAGE_ARCH=""
+            ZT_TENANT_NODEPOOL_ARCH=""
+            return 0
+            ;;
+    esac
+
+    # AgentServiceConfig osImages.openshiftVersion is major.minor (e.g. 4.22).
+    ZT_TENANT_OPENSHIFT_VERSION_MINOR="${ZT_TENANT_OPENSHIFT_VERSION_MINOR%%-multi}"
+    ZT_TENANT_OPENSHIFT_VERSION_MINOR="$(echo "${ZT_TENANT_OPENSHIFT_VERSION_MINOR}" | awk -F. '{if (NF >= 2) print $1"."$2; else print $0}')"
+
+    if [ -n "${ZT_TENANT_RHCOS_ISO_URL}" ] || [ -n "${ZT_TENANT_RHCOS_ROOTFS_URL}" ] ||
+        [ -n "${ZT_TENANT_RHCOS_VERSION}" ]; then
+        return 0
+    fi
+
+    # Only the tenant flow needs the mirror lookups; other targets must not
+    # pay for them.
+    [ "$(basename "${0:-}")" = "zt-tenant-cluster.sh" ] || return 0
+
+    # The mirror publishes the RHEL 9 based RHCOS under the plain minor
+    # (<minor>/latest). The 4.22-el10 tree is the RHEL 10 variant and is not
+    # what the tenant cluster runs.
+    local base
+    base="https://mirror.openshift.com/pub/openshift-v4/${mirror_arch}/dependencies/rhcos/${ZT_TENANT_OPENSHIFT_VERSION_MINOR}/latest"
+
+    ZT_TENANT_RHCOS_ISO_URL="${base}/rhcos-live-iso.${mirror_arch}.iso"
+    ZT_TENANT_RHCOS_ROOTFS_URL="${base}/rhcos-live-rootfs.${mirror_arch}.img"
+    ZT_TENANT_RHCOS_VERSION="$(curl -fsSL "${base}/rhcos-id.txt" 2>/dev/null | tr -d '[:space:]' || true)"
+    [ -n "${ZT_TENANT_RHCOS_VERSION}" ] || ZT_TENANT_RHCOS_VERSION="${ZT_TENANT_OPENSHIFT_VERSION_MINOR}"
+    echo "Using mirror RHCOS for Assisted: ${ZT_TENANT_RHCOS_VERSION} (${ZT_TENANT_RHCOS_ISO_URL})"
 }
 
 # When PAYLOAD_URL is set (e.g. by Prow), derive OPENSHIFT_VERSION from it.
@@ -270,6 +350,14 @@ if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
     fi
     export DISABLE_NFD
 
+    # Apply the documented default at runtime, not only in env.defaults: an
+    # .env generated before HYPERSHIFT_INSTALL_METHOD existed leaves it empty,
+    # which validate_zero_trust_mode would reject as an invalid value.
+    # mce is the default for every flow (the Zero Trust hosted clusters run on
+    # MCE's HyperShift); set binary to use the HyperShift CLI/operator image.
+    HYPERSHIFT_INSTALL_METHOD="${HYPERSHIFT_INSTALL_METHOD:-mce}"
+    export HYPERSHIFT_INSTALL_METHOD
+
     if [ "${DPF_DEPLOYMENT_MODE}" = "zero-trust" ]; then
         if [ "${VM_COUNT}" -eq 1 ]; then
             HYPERSHIFT_API_IP=""
@@ -278,6 +366,8 @@ if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
     fi
 
     MANIFESTS_DIR=${MANIFESTS_DIR:-manifests}
+    GENERATED_DIR=${GENERATED_DIR:-"${MANIFESTS_DIR}/generated"}
+    CLUSTERS_NAMESPACE=${CLUSTERS_NAMESPACE:-clusters}
     POST_INSTALL_DIR="${MANIFESTS_DIR}/post-installation"
     COMMON_POST_INSTALL_DIR="${POST_INSTALL_DIR}/common"
     HOST_TRUSTED_POST_INSTALL_DIR="${POST_INSTALL_DIR}/host-trusted"
@@ -288,9 +378,35 @@ if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
     HOSTED_CONTROL_PLANE_NAMESPACE=${HOSTED_CONTROL_PLANE_NAMESPACE:-"${CLUSTERS_NAMESPACE}-${HOSTED_CLUSTER_NAME}"}
     HOSTED_KUBECONFIG="${HOSTED_CLUSTER_NAME}.kubeconfig"
 
+    # Tenant HostedCluster (physical workers); used by make deploy-zt-tenant-cluster
+    ZT_TENANT_CLUSTER_NAME=${ZT_TENANT_CLUSTER_NAME:-tenant}
+    ZT_TENANT_KUBECONFIG=${ZT_TENANT_KUBECONFIG:-tenant.kubeconfig}
+    ZT_TENANT_GENERATED_DIR="${GENERATED_DIR}/zt-tenant"
+    # Runtime defaults mirror ci/env.defaults, so a .env generated before a
+    # ZT_TENANT_* variable existed still validates and deploys.
+    ZT_TENANT_BASE_DOMAIN=${ZT_TENANT_BASE_DOMAIN:-${BASE_DOMAIN}}
+    ZT_TENANT_CLUSTER_NETWORK_CIDR=${ZT_TENANT_CLUSTER_NETWORK_CIDR:-10.128.0.0/14}
+    ZT_TENANT_SERVICE_NETWORK_CIDR=${ZT_TENANT_SERVICE_NETWORK_CIDR:-172.30.0.0/16}
+    ZT_TENANT_OPENSHIFT_VERSION_MINOR=${ZT_TENANT_OPENSHIFT_VERSION_MINOR:-${OPENSHIFT_VERSION%%-*}}
+    ZT_TENANT_RHCOS_CPU_ARCHITECTURE=${ZT_TENANT_RHCOS_CPU_ARCHITECTURE:-x86_64}
+    ZT_TENANT_PULL_SECRET_NAME=${ZT_TENANT_PULL_SECRET_NAME:-zt-tenant-pull-secret}
+    ZT_TENANT_NODEPOOL_NAME=${ZT_TENANT_NODEPOOL_NAME:-tenant-workers}
+    ZT_TENANT_INFRAENV_NAME=${ZT_TENANT_INFRAENV_NAME:-zt-tenant-infraenv}
+    ZT_TENANT_AGENT_LABEL_KEY=${ZT_TENANT_AGENT_LABEL_KEY:-openshift-dpf.io/zt-tenant-cluster}
+
     if [ -n "${PAYLOAD_URL:-}" ] && [ -z "${ENV_SH_VALIDATION_ONLY:-}" ]; then
         resolve_payload
     fi
+
+    # Tenant HostedCluster release matches hub OCP unless overridden manually in .env
+    export ZT_TENANT_OCP_RELEASE_IMAGE="${ZT_TENANT_OCP_RELEASE_IMAGE:-${OCP_RELEASE_IMAGE}}"
+
+    if _deployment_validation_enabled; then
+        _tenant_resolve_rhcos_artifacts || exit 1
+    fi
+    export ZT_TENANT_GENERATED_DIR ZT_TENANT_OPENSHIFT_VERSION_MINOR ZT_TENANT_RHCOS_CPU_ARCHITECTURE
+    export ZT_TENANT_RHCOS_ISO_URL ZT_TENANT_RHCOS_ROOTFS_URL ZT_TENANT_RHCOS_VERSION
+    export ZT_TENANT_RHCOS_OSIMAGE_ARCH ZT_TENANT_NODEPOOL_ARCH
 
     # OLM Catalog Source — when OLM_WORKAROUND=true, use the previous OCP
     # minor version's catalog (e.g. 4.20→4.19, 4.22→4.21).
