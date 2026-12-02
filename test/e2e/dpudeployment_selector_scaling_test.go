@@ -22,7 +22,7 @@ import (
 // (Node Effect → OS Installing), and that restoring the label triggers a scale-up
 // (re-provision → DPUReady).
 var _ = Describe("TC-DPUD-006: A DPUDeployment Can Scale DPUs Up and Down Based on Selectors Updates",
-	Label("dpudeployment-lifecycle", "dpudeployment-selector-scaling"), Ordered, func() {
+	Label("dpudeployment-lifecycle", "dpudeployment-selector-scaling", "smoke"), Ordered, func() {
 
 		// labeledNodeNames collects the names of DPUNodes from which the dpu-enabled
 		// label was removed, so AfterAll can restore them regardless of test outcome.

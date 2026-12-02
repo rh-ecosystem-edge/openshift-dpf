@@ -26,7 +26,7 @@ type sosReportTask struct {
 	DiagnosticTarget string
 }
 
-var _ = Describe("TC-LOG-001: dpfctl SOS Report Collection", Label("dpfctl"), func() {
+var _ = Describe("TC-LOG-001: dpfctl SOS Report Collection", Label("dpfctl", "smoke"), func() {
 	It("collects a standalone SOS report from every host worker", func() {
 		if len(dpuHostWorkers) == 0 {
 			Skip("SOS collection requires at least one DPU-enabled host worker")
