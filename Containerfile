@@ -22,7 +22,9 @@ COPY --from=helm-cli /usr/bin/helm /usr/bin/helm
 
 # Install kube-burner-ocp
 ARG KUBE_BURNER_OCP_VERSION=1.13.2
-RUN curl -sL "https://github.com/kube-burner/kube-burner-ocp/releases/download/v${KUBE_BURNER_OCP_VERSION}/kube-burner-ocp-V${KUBE_BURNER_OCP_VERSION}-linux-x86_64.tar.gz" | \
+RUN ARCH=$(uname -m) && \
+    if [ "$ARCH" = "aarch64" ]; then ARCH="arm64"; fi && \
+    curl -sL "https://github.com/kube-burner/kube-burner-ocp/releases/download/v${KUBE_BURNER_OCP_VERSION}/kube-burner-ocp-V${KUBE_BURNER_OCP_VERSION}-linux-${ARCH}.tar.gz" | \
     tar xz -C /usr/bin kube-burner-ocp
 
 # Install aicli
