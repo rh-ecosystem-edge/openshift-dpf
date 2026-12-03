@@ -563,6 +563,25 @@ _dpu_bmc_get_jq() {
     _dpu_bmc_curl "${curl_config}" "https://${ip}/${path}" | jq -r "${jq_filter}" 2>/dev/null
 }
 
+# Sets the caller's in_force and pending to the Enabled host privilege controls
+# of one DPU BMC. Right after a host power-on the BMC answers Redfish before it
+# has the NIC data, so retry until both reads have every control.
+_dpu_bmc_read_privilege_controls() {
+    local curl_config="$1" ip="$2" attempt attempts=12 delay=10
+    for ((attempt = 1; attempt <= attempts; attempt++)); do
+        in_force=$(_dpu_bmc_get_jq "${curl_config}" "${ip}" "${HOST_PRIVILEGE_PATH}" "${HOST_PRIVILEGE_ENABLED_JQ}") || in_force=""
+        pending=$(_dpu_bmc_get_jq "${curl_config}" "${ip}" "${HOST_PRIVILEGE_SETTINGS_PATH}" "${HOST_PRIVILEGE_ENABLED_JQ}") || pending=""
+        if [ -n "${in_force}" ] && [ -n "${pending}" ]; then
+            return 0
+        fi
+        if [ "${attempt}" -lt "${attempts}" ]; then
+            log "INFO" "${ip}: host privilege controls not readable yet (attempt ${attempt}/${attempts}), retrying in ${delay}s"
+            sleep "${delay}"
+        fi
+    done
+    return 1
+}
+
 # Succeeds when every given DPU BMC has its host privilege controls Default in
 # force. Otherwise sets the caller's not_applied to the BMCs that do not.
 _dpu_privilege_defaults_in_force() {
@@ -609,9 +628,7 @@ reset_dpu_privilege_controls() (
         host_needs_cycle=false
         host_reset_ips=()
         while IFS= read -r ip; do
-            in_force=$(_dpu_bmc_get_jq "${curl_config}" "${ip}" "${HOST_PRIVILEGE_PATH}" "${HOST_PRIVILEGE_ENABLED_JQ}") || in_force=""
-            pending=$(_dpu_bmc_get_jq "${curl_config}" "${ip}" "${HOST_PRIVILEGE_SETTINGS_PATH}" "${HOST_PRIVILEGE_ENABLED_JQ}") || pending=""
-            if [ -z "${in_force}" ] || [ -z "${pending}" ]; then
+            if ! _dpu_bmc_read_privilege_controls "${curl_config}" "${ip}"; then
                 log "ERROR" "${ip}: host privilege controls are not readable; no DPU BMC was changed"
                 return 1
             fi
