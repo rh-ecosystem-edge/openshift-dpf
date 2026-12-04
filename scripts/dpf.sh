@@ -871,61 +871,6 @@ function deploy_maintenance_operator_for_profile() {
     deploy_maintenance_operator
 }
 
-function kube_apiserver_clusteroperator_condition_is() {
-    local condition="$1"
-    local expected="$2"
-    local actual
-
-    actual=$(oc get clusteroperator kube-apiserver \
-        -o "jsonpath={.status.conditions[?(@.type==\"${condition}\")].status}" \
-        2>/dev/null || true)
-    [ "${actual}" = "${expected}" ]
-}
-
-function kube_apiserver_clusteroperator_is_healthy() {
-    kube_apiserver_clusteroperator_condition_is Available True &&
-        kube_apiserver_clusteroperator_condition_is Progressing False &&
-        kube_apiserver_clusteroperator_condition_is Degraded False
-}
-
-function apply_dpu_agent_bootstrap_auth() {
-    # DPU agents use a bootstrap-token kubeconfig in both deployment modes.
-    local bootstrap_auth_patch="${MANIFESTS_DIR}/dpf-installation/kube-apiserver-bootstrap-auth.patch.yaml"
-    local bootstrap_auth_enabled
-    bootstrap_auth_enabled=$(oc get kubeapiserver cluster \
-        -o 'jsonpath={.spec.unsupportedConfigOverrides.apiServerArguments.enable-bootstrap-token-auth[0]}' \
-        2>/dev/null || true)
-
-    if [ "${bootstrap_auth_enabled}" = "true" ]; then
-        log "INFO" "Kube API bootstrap-token authentication is already enabled"
-    else
-        log "INFO" "Enabling kube-apiserver bootstrap-token authentication for DPU agents..."
-        if [ ! -f "${bootstrap_auth_patch}" ]; then
-            log "ERROR" "Kube API bootstrap-authentication patch not found: ${bootstrap_auth_patch}"
-            return 1
-        fi
-        oc patch kubeapiserver cluster --type=merge \
-            --patch-file "${bootstrap_auth_patch}"
-
-        log "INFO" "Watching for the kube-apiserver rollout to start..."
-        if ! retry 24 5 kube_apiserver_clusteroperator_condition_is Progressing True; then
-            # A fast rollout can transition back to Progressing=False between
-            # polls. The authoritative check below still requires the operator
-            # to be Available and neither Progressing nor Degraded.
-            log "WARN" "The kube-apiserver Progressing=True transition was not observed; checking final health"
-        fi
-    fi
-
-    log "INFO" "Waiting for the kube-apiserver ClusterOperator to become healthy..."
-    if ! retry 120 10 kube_apiserver_clusteroperator_is_healthy; then
-        log "ERROR" "Kube-apiserver rollout did not complete successfully"
-        oc get clusteroperator kube-apiserver
-        return 1
-    fi
-
-    log "INFO" "Kube API bootstrap-token authentication is enabled and the rollout is complete"
-}
-
 function apply_dpf() {
     log "INFO" "Starting DPF deployment sequence..."
     log "INFO" "Provided kubeconfig ${KUBECONFIG}"
@@ -955,8 +900,6 @@ function apply_dpf() {
     apply_namespaces
     deploy_cert_manager
 
-    apply_dpu_agent_bootstrap_auth
-    
     # Install/upgrade DPF Operator using helm (idempotent operation)
     log "INFO" "Installing/upgrading DPF Operator to $DPF_VERSION..."
     

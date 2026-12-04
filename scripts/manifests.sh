@@ -275,13 +275,12 @@ prepare_dpf_manifests() {
     find "$GENERATED_DIR" -maxdepth 1 -type f -name "*-values.yaml" -delete 2>/dev/null || true
     
     # deploy_nfd owns the NFD lifecycle, so its CR must not be applied again by
-    # apply_remaining; dpf.sh reads the bootstrap-auth patch directly via oc patch.
+    # apply_remaining.
     local excluded_files=(
         "*-values.yaml"
         "dpfoperatorconfig.yaml"
         "nfd-cr-template.yaml"
         "dpf-nfd.yaml"
-        "kube-apiserver-bootstrap-auth.patch.yaml"
     )
 
     # Copy all manifests except explicitly managed files using utility function
