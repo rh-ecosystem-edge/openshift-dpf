@@ -28,6 +28,9 @@ spec:
     kubernetesAPIServerPort: 6443
     kubernetesAPIServerVIP: <HOST_CLUSTER_API>
   provisioningController:
+    # OpenShift does not enable kube-apiserver bootstrap-token authentication;
+    # DPU agents get a short-lived token for a per-DPU ServiceAccount instead.
+    dpuAgentBootstrapCredential: ServiceAccountToken
     enableDynamicBFCFGTemplates: true
     hostAgentDNSPolicy: Default
     dmsTimeout: 900
