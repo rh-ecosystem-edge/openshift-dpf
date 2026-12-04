@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -44,7 +43,7 @@ var _ = Describe("TC-SVC-002: Update OVN DPUService", Label("dpuservice", "updat
 	)
 
 	BeforeAll(func() {
-		if dpfInput.NumberOfDPUNodes == 0 {
+		if len(dpuHostWorkers) == 0 {
 			Skip("No DPU nodes available — skipping TC-SVC-002")
 		}
 	})
@@ -76,7 +75,7 @@ var _ = Describe("TC-SVC-002: Update OVN DPUService", Label("dpuservice", "updat
 		By("AfterAll: restoring the original OVN Helm values")
 		Eventually(func(g Gomega) {
 			g.Expect(restoreOVNHelmValues(originalOVNHelmValues)).To(Succeed())
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 
 		configuration = getOVNDPUServiceConfiguration()
 		Expect(string(configuration.Spec.ServiceConfiguration.HelmChart.Values.Raw)).To(
@@ -364,7 +363,7 @@ func waitForOVNConfigurationAndPodsRestored(
 			g.Expect(readyPod).To(BeTrue(),
 				"DPU worker %s should have a Ready OVN-K pod after restore", node.Name)
 		}
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+	}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 }
 
 // patchOVNEnableEgressIP updates global.enableEgressIP while preserving the other Helm values.
@@ -455,7 +454,7 @@ func waitForOVNServiceRevision(previousServiceUIDs map[types.UID]bool, expectedE
 			g.Expect(isReady(service.Status.Conditions)).To(BeTrue(),
 				"OVN DPUService %s should be Ready", service.Name)
 		}
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+	}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 }
 
 // waitForOVNKPodsReplaced waits for Ready pods and removal of every tracked OVN-K pod UID.
@@ -489,5 +488,5 @@ func waitForOVNKPodsReplaced(podUIDsToReplace map[string]map[types.UID]bool) {
 			g.Expect(replacementReady).To(BeTrue(),
 				"DPU worker %s should have a Ready OVN-K pod", node.Name)
 		}
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+	}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 }
