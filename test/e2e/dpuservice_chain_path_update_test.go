@@ -13,7 +13,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -353,7 +352,7 @@ var _ = Describe("TC-SVC-003: Service Chain Path Update", Label("dpuservice", "s
 	)
 
 	BeforeAll(func() {
-		if dpfInput.NumberOfDPUNodes == 0 {
+		if len(dpuHostWorkers) == 0 {
 			Skip("No DPU nodes available — skipping TC-SVC-003")
 		}
 
@@ -406,7 +405,7 @@ var _ = Describe("TC-SVC-003: Service Chain Path Update", Label("dpuservice", "s
 
 	It("pre-condition: should have DPUServiceChain Ready with a version annotation", func() {
 		// This test assumes a single-DPU-cluster environment (as validated
-		// by pre-condition above via dpfInput.NumberOfDPUNodes), so exactly
+		// by pre-condition above via len(dpuHostWorkers)), so exactly
 		// one DPUServiceChain is expected to be owned by the DPUDeployment.
 		chains := listOwnedDPUServiceChains()
 		Expect(chains).NotTo(BeEmpty(), "no DPUServiceChain found owned by DPUDeployment")
@@ -487,7 +486,7 @@ var _ = Describe("TC-SVC-003: Service Chain Path Update", Label("dpuservice", "s
 					"DPUServiceChain %s should be Ready after swap", c.Name)
 			}
 			postSwapChainName = chains[0].Name
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 
 		chain := getDPUServiceChainByName(postSwapChainName)
 
@@ -638,7 +637,7 @@ var _ = Describe("TC-SVC-003: Service Chain Path Update", Label("dpuservice", "s
 				g.Expect(c.Annotations[dpuServiceChainVersionAnnotation]).To(Equal(preSwapChainVersion),
 					"DPUServiceChain version should match the original %q after restore", preSwapChainVersion)
 			}
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 	})
 
 	It("should verify connectivity after restore", func() {

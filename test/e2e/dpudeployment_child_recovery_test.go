@@ -8,7 +8,6 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,7 +23,7 @@ import (
 var _ = Describe("TC-DPUD-004: System Recovery After Deletion of Child Objects", Label("dpudeployment-lifecycle", "dpudeployment-child-recovery"), Ordered, func() {
 
 	BeforeAll(func() {
-		if dpfInput.NumberOfDPUNodes == 0 {
+		if len(dpuHostWorkers) == 0 {
 			Skip("No DPU nodes available, skipping TC-DPUD-004")
 		}
 	})
@@ -198,7 +197,7 @@ var _ = Describe("TC-DPUD-004: System Recovery After Deletion of Child Objects",
 			dpuDeployment := getDPUDeployment()
 			g.Expect(isReady(dpuDeployment.Status.Conditions)).To(BeTrue(),
 				"DPUDeployment should be Ready after child object recovery")
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 	})
 
 	It("should have all DPUs remain Ready — no reprovisioning triggered", func() {

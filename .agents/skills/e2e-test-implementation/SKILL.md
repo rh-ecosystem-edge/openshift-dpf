@@ -37,13 +37,13 @@ Read these files before editing:
 4. The closest existing test for the same resource and operation.
 5. `test/e2e/helpers.go` and the relevant health/readiness helpers.
 
-## Reuse upstream logic first
+## Reuse existing helpers first
 
-Before writing any custom assertion, polling loop, resource lookup, readiness check, or lifecycle operation, search the upstream `dpfe2e.*` package for an existing function that already implements it. Inspect the function's behavior and prerequisites, then reuse it when it covers the requested scenario. This includes `dpfe2e.Validate*`, `dpfe2e.Verify*`, wait, cleanup, and resource-discovery logic—not only functions whose names begin with `Validate` or `Verify`.
+Before writing any custom assertion, polling loop, resource lookup, readiness check, or lifecycle operation, search the suite helpers (`test/e2e/helpers.go` and the closest existing test) for a function that already implements it. The upstream `dpfe2e.*` package is not importable from this module: `test/go.mod` pins doca-platform for its API types only, and that package keeps its suite state in `_test.go` files with an unexported API. Reusable logic belongs in this package.
 
-Only add custom logic when no suitable `dpfe2e.*` function exists or when the test needs a narrower assertion than the upstream function provides. Keep that custom logic focused on the test's service-specific behavior, and explain the distinction in the code when it is not obvious. Preserve unrelated worktree changes and do not refactor neighboring tests unless requested.
+Only add custom logic when no suitable helper exists or when the test needs a narrower assertion. Keep that custom logic focused on the test's service-specific behavior, and explain the distinction in the code when it is not obvious. Preserve unrelated worktree changes and do not refactor neighboring tests unless requested.
 
-Before adding a precondition or skip, inspect the helpers already called by the test hook and trace the values they check back to suite initialization. Do not repeat a condition that an existing helper already guarantees, even if the helper checks an equivalent value through a different variable. For example, `skipIfClusterNotReadyForDPUReprovisioning()` skips when `dpuHostWorkers` is empty, and suite setup sets `dpfInput.NumberOfDPUNodes` from `len(dpuHostWorkers)`, so a second zero-DPU skip in the same `BeforeAll` is redundant. Keep independent test-specific skips, such as a missing optional configuration value, before the shared readiness helper.
+Before adding a precondition or skip, inspect the helpers already called by the test hook and trace the values they check back to suite initialization. Do not repeat a condition that an existing helper already guarantees, even if the helper checks an equivalent value through a different variable. For example, `skipIfClusterNotReadyForDPUReprovisioning()` skips when `dpuHostWorkers` is empty, so a second zero-DPU skip in the same `BeforeAll` is redundant. Keep independent test-specific skips, such as a missing optional configuration value, before the shared readiness helper.
 
 ## Design the test
 

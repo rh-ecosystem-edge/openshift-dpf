@@ -21,7 +21,7 @@ import (
 var _ = Describe("TC-DPUD-005: Child Objects Immutability During Updates", Label("dpudeployment-lifecycle", "dpudeployment-child-immutability"), Ordered, func() {
 
 	BeforeAll(func() {
-		if dpfInput.NumberOfDPUNodes == 0 {
+		if len(dpuHostWorkers) == 0 {
 			Skip("No DPU nodes available, skipping TC-DPUD-005")
 		}
 	})
