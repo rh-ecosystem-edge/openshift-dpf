@@ -6,6 +6,12 @@ set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Teardown must work on the remains of a previous run — including one that
+# failed with a partial or stale .env — so resolve variables but skip every
+# deployment-configuration check that would otherwise abort (env.sh). Set before
+# utils.sh, which sources env.sh itself.
+export SKIP_DEPLOYMENT_VALIDATION=true
+
 source "${SCRIPT_DIR}/utils.sh"
 source "${SCRIPT_DIR}/env.sh"
 
