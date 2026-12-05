@@ -34,8 +34,9 @@ Read these files before editing:
 1. The root `AGENTS.md`.
 2. `test/e2e/AGENTS.md`.
 3. `test/e2e/README.md`.
-4. The closest existing test for the same resource and operation.
-5. `test/e2e/helpers.go` and the relevant health/readiness helpers.
+4. `test/e2e/TEST_PLAN_COVERAGE.md` for the current test-ID, suite-selector, case-selector, and operational-label mapping.
+5. The closest existing test for the same resource and operation.
+6. `test/e2e/helpers.go` and the relevant health/readiness helpers.
 
 ## Reuse upstream logic first
 
@@ -44,6 +45,20 @@ Before writing any custom assertion, polling loop, resource lookup, readiness ch
 Only add custom logic when no suitable `dpfe2e.*` function exists or when the test needs a narrower assertion than the upstream function provides. Keep that custom logic focused on the test's service-specific behavior, and explain the distinction in the code when it is not obvious. Preserve unrelated worktree changes and do not refactor neighboring tests unless requested.
 
 Before adding a precondition or skip, inspect the helpers already called by the test hook and trace the values they check back to suite initialization. Do not repeat a condition that an existing helper already guarantees, even if the helper checks an equivalent value through a different variable. For example, `skipIfClusterNotReadyForDPUReprovisioning()` skips when `dpuHostWorkers` is empty, and suite setup sets `dpfInput.NumberOfDPUNodes` from `len(dpuHostWorkers)`, so a second zero-DPU skip in the same `BeforeAll` is redundant. Keep independent test-specific skips, such as a missing optional configuration value, before the shared readiness helper.
+
+## Assign test-plan and Ginkgo labels
+
+Before adding or changing labels, identify the test-plan ID and use `test/e2e/TEST_PLAN_COVERAGE.md` as the repository's current mapping. Consult the documented manual scenario when available, then inspect actual `Label(...)` usage in the suite; do not infer the selector from the ID spelling alone because one suite can use multiple Ginkgo labels and operational modifiers.
+
+- For a suite/family ID without a case number (for example, `TC-INST`), apply the existing suite selector(s) from the coverage matrix. Do not invent a numbered case label.
+- For a numbered case ID (for example, `TC-INST-003`), put the full ID in the `Describe` name and apply both the suite selector(s) that include the case and a case-specific selector. Use a descriptive case selector that identifies the behavior without requiring internal test-plan access. Keep existing selectors used by contributors or CI.
+- Add existing operational labels only when the test genuinely fits their documented scope (such as `upstream`, `requires-nodes`, or `disruptive`). These labels supplement the suite and case selectors; they do not replace them.
+- Create a new operational label only when it groups a reusable cross-case property, prerequisite, or behavior. Avoid a one-off operational label that merely renames the numbered case. Explain the label's scope in `TEST_PLAN_COVERAGE.md`.
+- If the test ID is absent or conflicts with the documented test plan, the suite selector is unclear, or it's uncertain whether an operational label applies or should be created, present the proposed ID and label set and ask the user in Plan mode before coding. Do not guess the test-plan mapping.
+
+Document the case selector, all shared suite selectors, and relevant operational labels in `test/e2e/TEST_PLAN_COVERAGE.md`, including whether a selector covers multiple cases. Keep `test/e2e/README.md` as the concise family/runner index and add a family there only when the available run path changes.
+
+For example, TC-RES-013 uses `resiliency-worker-cordon-drain` for the individual case, `resiliency` for the suite, and `disruptive` and `smoke` as operational labels. Use `E2E_GO_LABEL_FILTER="resiliency-worker-cordon-drain" make test-go-e2e` to select that case alone.
 
 ## Design the test
 
@@ -73,7 +88,7 @@ Make `AfterAll` idempotent: return if the original state was never captured or t
 - Use resource labels and UIDs to identify generated DPUService revisions; object names alone do not prove a rollout.
 - For pod restarts, capture UIDs per node before mutation and require a new Ready pod on every expected DPU worker afterward.
 - Use `By(...)` for meaningful scenario steps and `Eventually` for asynchronous controller convergence. Avoid fixed sleeps unless an existing helper requires one.
-- Give every new scenario a unique Ginkgo label. When adding a label, document it in `test/e2e/README.md`; if that README has no label list, add a concise list documenting all suite labels so users can discover available selections.
+- Give every numbered test-plan case its own case selector and retain the applicable suite selector(s). Document these in `test/e2e/TEST_PLAN_COVERAGE.md`; update the concise family/runner index in `test/e2e/README.md` only when a suite or execution path is added or changed.
 
 ## Validate the change
 

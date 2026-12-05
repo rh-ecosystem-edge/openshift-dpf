@@ -52,7 +52,7 @@ func generateHBNBGPPeerGroup(original string) string {
 // original), waits for the resulting rolling update of the HBN DPUService,
 // and verifies connectivity is preserved throughout. The original
 // configuration is restored at the end of the test.
-var _ = Describe("TC-SVC-001: Update HBN DPUService", Label("dpuservice", "update-hbn-dpuservice"), Ordered, func() {
+var _ = Describe("TC-SVC-001: Update HBN DPUService", Label("dpuservice", "update-hbn-dpuservice", "smoke"), Ordered, func() {
 	var (
 		hbnPods              []PodInfo
 		workloadPods         *WorkloadPods

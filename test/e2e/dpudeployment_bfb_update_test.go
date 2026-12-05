@@ -36,7 +36,7 @@ func newBFBFileName() string {
 //
 // The old (orphaned) BFB is deleted in AfterAll. The cluster is intentionally
 // left at the new BFB — restoring would require another full reprovision cycle.
-var _ = Describe("TC-DPUD-002: DPUDeployment Update - Change BFB", Label("dpudeployment-lifecycle", "dpudeployment-bfb-update"), Ordered, func() {
+var _ = Describe("TC-DPUD-002: DPUDeployment Update - Change BFB", Label("dpudeployment-lifecycle", "dpudeployment-bfb-update", "smoke"), Ordered, func() {
 	var (
 		originalBFBName string
 		newBFBName      string

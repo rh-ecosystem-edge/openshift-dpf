@@ -315,7 +315,7 @@ func ovnKPodReadinessFailures(nodes []corev1.Node, pods []corev1.Pod) []string {
 				continue
 			}
 
-			problems := ovnKPodReadinessProblems(pod)
+			problems := utils.PodReadinessProblems(pod)
 			if len(problems) == 0 {
 				healthyPods = append(healthyPods, pod.Name)
 				continue
@@ -333,56 +333,19 @@ func ovnKPodReadinessFailures(nodes []corev1.Node, pods []corev1.Pod) []string {
 	return failures
 }
 
-// ovnKPodReadinessProblems returns an empty slice only when a pod is safe to
-// treat as recovered. It is deliberately side-effect free so the readiness
-// contract can be unit-tested without a cluster.
-func ovnKPodReadinessProblems(pod *corev1.Pod) []string {
-	var problems []string
-	if pod.DeletionTimestamp != nil {
-		problems = append(problems, "terminating")
-	}
-	if pod.Status.Phase != corev1.PodRunning {
-		problems = append(problems, fmt.Sprintf("phase=%s", pod.Status.Phase))
-	}
-
-	podReady := false
-	for _, condition := range pod.Status.Conditions {
-		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
-			podReady = true
-			break
-		}
-	}
-	if !podReady {
-		problems = append(problems, "Ready=False")
-	}
-
-	if len(pod.Status.ContainerStatuses) == 0 {
-		problems = append(problems, "no container statuses")
-	}
-	for _, status := range pod.Status.ContainerStatuses {
-		if !status.Ready {
-			problems = append(problems, fmt.Sprintf("container=%s ready=false restarts=%d",
-				status.Name, status.RestartCount))
-		}
-	}
-	return problems
-}
-
 // checkPodsHealthyOnNodes verifies that all pods on the given nodes are Running
 // and not in CrashLoopBackOff. Completed (Succeeded) pods are ignored.
 func checkPodsHealthyOnNodes(c client.Client, nodes []corev1.Node) {
 	for _, node := range nodes {
 		By(fmt.Sprintf("Checking pods on node %s", node.Name))
 
-		podList := &corev1.PodList{}
-		Expect(c.List(ctx, podList,
-			client.MatchingFields{"spec.nodeName": node.Name},
-		)).To(Succeed(), "failed to list pods on node %s", node.Name)
+		pods, err := utils.ListPodsOnNode(ctx, c, node.Name)
+		Expect(err).NotTo(HaveOccurred(), "failed to list pods on node %s", node.Name)
 
 		var crashLooping []string
 		var notRunning []string
 
-		for _, pod := range podList.Items {
+		for _, pod := range pods {
 			if pod.Status.Phase == corev1.PodSucceeded {
 				continue
 			}
@@ -427,6 +390,6 @@ func checkPodsHealthyOnNodes(c client.Client, nodes []corev1.Node) {
 		Expect(notRunning).To(BeEmpty(),
 			"found non-running pods on node %s", node.Name)
 
-		GinkgoWriter.Printf("Node %s: all %d pods healthy\n", node.Name, len(podList.Items))
+		GinkgoWriter.Printf("Node %s: all %d pods healthy\n", node.Name, len(pods))
 	}
 }

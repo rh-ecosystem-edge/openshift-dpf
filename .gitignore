@@ -19,6 +19,7 @@ openshift_pull.json
 
 # Generated files
 manifests/generated/
+graphify-out/
 kubeconfig*
 
 # Temporary files
