@@ -46,6 +46,7 @@ Key scripts and their responsibilities:
 - `cluster.sh` — Assisted Installer cluster lifecycle (create, install, wait, kubeconfig, ISO handling, day-2 cluster for workers)
 - `manifests.sh` — manifest preparation and OVN manifest generation; template processing with variable substitution
 - `dpf.sh` — DPF operator deployment (NFD, ArgoCD/GitOps, Maintenance Operator, Helm chart installs)
+- `dpf-installer.sh` — external dpf-installer integration (`DPF_INSTALLER_ENABLED=true`): clones the installer (or uses `DPF_INSTALLER_PATH`), generates its `.env` from this repo's `.env` (extras from `DPF_INSTALLER_EXTRA_ENV` appended last), and runs its `make install`/`kata`/`observability`/`verify`. With the option enabled, `make all`/`all-zt` replace their DPF steps with `_deploy-dpf-installer`; `make verify-deployment` routes to the installer's `make verify`
 - `post-install.sh` — post-installation manifests (BFB, HBN, DTS, OVN, DPU services, observability)
 - `worker.sh` — physical worker provisioning via BMO/Redfish (BareMetalHost CRs, MachineConfig, CSR approval)
 - `vm.sh` — libvirt VM management (create/delete cluster VMs and worker VMs, static IP support, remote libvirt via SSH)

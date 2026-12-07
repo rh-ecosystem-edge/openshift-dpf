@@ -370,6 +370,84 @@ For a multi-node cluster, also set `API_VIP` and `INGRESS_VIP`. See the
 [NNO base cluster guide](docs/user-guide/nno-base-cluster.md) for
 the complete workflow and instructions for switching an existing environment.
 
+## Deploying DPF with dpf-installer
+
+`DPF_INSTALLER_ENABLED=true` makes `make all` and `make all-zt` hand the DPF
+deployment to the external
+[dpf-installer](https://github.com/gokhancetinkaya/dpf-installer) once the
+management cluster exists. This repo still creates the cluster (VMs, Assisted
+Installer, kubeconfig, `/etc/hosts`); dpf-installer then does everything DPF:
+operator and prerequisites, DPU services, the hosted cluster, the OVN-Kubernetes
+VF injector, worker provisioning (host-trusted), and the dashboards. Its own
+scripts replace `add-worker-nodes`, `deploy-dpf`, `deploy-dpu-services`,
+`enable-ovn-injector`, and `deploy-observability`, including the Zero Trust
+chassis power-on and DPU BMC host-privilege reset.
+
+```bash
+export DPF_INSTALLER_ENABLED=true
+# Optional: pin the exact source
+export DPF_INSTALLER_REF=<commit-or-tag>
+make generate-env FORCE=true   # with your usual cluster variables
+make all                       # or make all-zt
+```
+
+The installer is cloned into `manifests/generated/dpf-installer` from
+`DPF_INSTALLER_REPO` (default: the GitHub repository above) at `DPF_INSTALLER_REF`
+(default: `main`). Set `DPF_INSTALLER_PATH` to use an existing checkout instead —
+for example when developing dpf-installer itself; the generated `.env` is backed
+up before it is overwritten.
+
+**Version note:** with the installer enabled, the DPF/BFB/DOCA bundle and the
+hosted OpenShift version come from dpf-installer's own defaults, not from this
+repo's `DPF_VERSION`/`BFB_*` variables. dpf-installer currently targets
+OpenShift 4.22 management clusters. Override bundle versions through the extras
+file when needed.
+
+### Generated `.env`
+
+`scripts/dpf-installer.sh` generates the installer's `.env` from this repo's
+`.env`: kubeconfig, pull secret, and SSH key (as absolute paths), cluster name
+and domain, deployment mode, DPU networking (`OVN_MTU` derived from
+`NODES_MTU`), `BFB_URL`, hosted etcd storage class, the hosted-cluster VIP
+(from `HYPERSHIFT_API_IP`), worker BMC inventory (`WORKER_1_*` to the
+installer's unnumbered variables, `WORKER_<N>_*` for N≥2), Kata settings, and
+the Zero Trust discovery range. `VERIFY_DEPLOYMENT=true` also maps this repo's
+`VERIFY_MAX_RETRIES`/`VERIFY_SLEEP_SECONDS` budget to the installer's
+`DPU_READY_TIMEOUT` and runs its `make verify` at the end of `make all`/`make
+all-zt` (`make verify-deployment` routes there too).
+
+Variables with no counterpart go in `DPF_INSTALLER_EXTRA_ENV`, a file of
+`KEY=VALUE` lines appended to the generated `.env` last, so they override every
+mapped value — hosted-cluster tuning, bundle overrides, `ZT_AUTO_POWER_CYCLE`,
+and DPU serials.
+
+### Zero Trust specifics
+
+dpf-installer keys its DPU inventory off serial numbers, which this repo does
+not configure. The generator reads each DPU serial from its BMC over Redfish
+(using `ZT_DPU_BMC_ROOT_PASSWORD`) while it runs, after `make all-zt` has
+powered the chassis on. When a BMC is unreachable, or you prefer explicit
+control, list the serials in the extras file:
+
+```bash
+# DPF_INSTALLER_EXTRA_ENV
+DPU1_SERIAL=mt2437600n0p
+DPU2_SERIAL=mt2437600n1p
+```
+
+They pair positionally with the flattened `WORKER_<N>_DPU_BMC_IPS` order (host
+order, then listed order within each host). Also note that dpf-installer
+requires `NODES_MTU=9000` in Zero Trust mode.
+
+### Useful targets
+
+```bash
+make generate-dpf-installer-env  # generate the installer .env without installing
+make deploy-dpf-installer        # validate + run the installer by hand
+make validate-dpf-installer      # validate the installer configuration
+make clean-all                   # also removes the clone and the generated .env
+```
+
 ## 📖 Documentation
 
 | Guide | Purpose |
