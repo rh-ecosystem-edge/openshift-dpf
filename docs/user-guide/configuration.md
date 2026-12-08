@@ -223,6 +223,34 @@ Lab checklist:
 
 To run both phases in one command, set `ZT_DEPLOY_TENANT_CLUSTER=true` (in `.env` or on the command line) before `make all-zt`; it validates the tenant configuration first and the tenant phase comes after `verify-zt-deployment`. Every phase is idempotent, so a failed run can be resumed by repeating the same command.
 
+#### Add another tenant
+
+Configure the physical servers in `WORKER_<N>_*` and bring their DPUs to `Ready` and `Operational` in the shared DPU HostedCluster. If a selected worker is powered off after tenant teardown, power it on through its BMC and wait for its DPU to recover before running the check.
+
+Keep the full worker inventory in `.env`. Pass a new tenant name and the indices of only the workers it should use. Use comma-separated indices for multiple workers, such as `TENANT_WORKERS=2,3`.
+
+```bash
+make check-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2
+make add-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2
+```
+
+The check reads the management cluster to verify the DPU and host BMC mapping, detect HostedCluster and NodePool name conflicts, and check BareMetalHosts, Agent assignments, and host reservations. The add target runs these checks before creating the HostedCluster. It reserves the selected servers and rechecks for BareMetalHost and Agent conflicts immediately before creating the BareMetalHosts. It creates `clusters/tenant2`, `clusters/tenant2-workers`, and `clusters-tenant2/zt-tenant2-infraenv` with the default namespace settings, and writes `./tenant2.kubeconfig`. The selected DPUs stay in the shared DPU cluster.
+
+Pass `VAR=value` on the Make command line to override a setting for one tenant. Omitted settings use `.env` or the script defaults. Use the same overrides with the check and add targets.
+
+For example, choose an available pod CIDR for `tenant2` and pass it as `ZT_TENANT_CLUSTER_NETWORK_CIDR`.
+
+```bash
+make check-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2 \
+  ZT_TENANT_CLUSTER_NETWORK_CIDR=10.136.0.0/14 &&
+make add-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2 \
+  ZT_TENANT_CLUSTER_NETWORK_CIDR=10.136.0.0/14
+```
+
+Use `ZT_TENANT_SERVICE_NETWORK_CIDR` the same way to set the tenant's service network.
+
+The add target requires a fresh tenant name and workers with no existing BareMetalHosts. Before redeploying a failed tenant, delete that tenant and wait for its BareMetalHosts and host reservations to clear. The reservations belong to the HostedCluster and are garbage-collected when it is deleted. Check that the servers are free in any other management clusters you use before running the add target.
+
 ### Custom Registry
 
 ```bash

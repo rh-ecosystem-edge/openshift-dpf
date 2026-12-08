@@ -360,8 +360,65 @@ _require_distinct_kubeconfigs() {
     fi
 }
 
+validate_add_zt_tenant_selection() {
+    local host name bmc_var mac_var bmc mac inventory
+    local -A selected_names=() selected_bmcs=() selected_macs=()
+
+    if ! is_valid_dns_label "${TENANT_NAME:-}" ||
+       ! is_valid_dns_label "${CLUSTERS_NAMESPACE}-${TENANT_NAME:-}"; then
+        echo "ERROR: Set TENANT_NAME so both it and ${CLUSTERS_NAMESPACE}-<name> are valid DNS labels" >&2
+        return 1
+    fi
+    if [ "${TENANT_NAME}" = "${ZT_TENANT_CLUSTER_NAME}" ] || [ "${TENANT_NAME}" = "${CLUSTER_NAME}" ]; then
+        echo "ERROR: TENANT_NAME must differ from the configured primary tenant and management cluster names" >&2
+        return 1
+    fi
+    if ! [[ "${tenant_worker_selection}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]; then
+        echo "ERROR: Set TENANT_WORKERS to comma-separated WORKER_<N> indices, for example TENANT_WORKERS=2" >&2
+        return 1
+    fi
+
+    inventory="$(list_zero_trust_dpu_hosts)" || return 1
+    while IFS= read -r host; do
+        if ! grep -Fxq -- "${host}" <<< "${inventory}" ||
+           ! [ "${host}" -le "${WORKER_COUNT:-0}" ]; then
+            echo "ERROR: WORKER_${host} must be within WORKER_COUNT and list its DPU BMC IPs" >&2
+            return 1
+        fi
+        name="$(zt_tenant_worker_name "${host}")"
+        bmc_var="WORKER_${host}_BMC_IP"
+        mac_var="WORKER_${host}_BOOT_MAC"
+        bmc="${!bmc_var:-}"
+        mac="${!mac_var:-}"
+        mac="${mac,,}"
+        if ! is_valid_dns_label "${name}" ||
+           ! [[ "${bmc}" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] ||
+           ! _ipv4_to_integer "${bmc}" >/dev/null ||
+           ! [[ "${mac}" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]]; then
+            echo "ERROR: WORKER_${host} requires a valid host name, BMC IPv4 address, and boot MAC" >&2
+            return 1
+        fi
+        if [ -n "${selected_names[${name}]:-}" ] || [ -n "${selected_bmcs[${bmc}]:-}" ] ||
+           [ -n "${selected_macs[${mac}]:-}" ]; then
+            echo "ERROR: WORKER_${host} duplicates a selected worker name, BMC, or boot MAC" >&2
+            return 1
+        fi
+        selected_names["${name}"]=1
+        selected_bmcs["${bmc}"]=1
+        selected_macs["${mac}"]=1
+    done < <(list_zt_tenant_workers)
+
+    if [ ! -s "${OPENSHIFT_PULL_SECRET:-}" ] || [ ! -r "${OPENSHIFT_PULL_SECRET:-}" ]; then
+        echo "ERROR: OPENSHIFT_PULL_SECRET must be a readable pull secret file" >&2
+        return 1
+    fi
+    _require_distinct_kubeconfigs "./${TENANT_NAME}.kubeconfig" "new tenant kubeconfig" \
+        "${ZT_TENANT_KUBECONFIG}" "primary tenant kubeconfig"
+}
+
 validate_zt_tenant_configuration() {
-    local host dpu_count variable kc_dir
+    local host variable kc_dir
+    local -a workers
 
     if [ "${DPF_DEPLOYMENT_MODE:-}" != "zero-trust" ]; then
         echo "ERROR: deploy-zt-tenant-cluster requires DPF_DEPLOYMENT_MODE=zero-trust" >&2
@@ -489,24 +546,20 @@ validate_zt_tenant_configuration() {
         return 1
     fi
 
-    dpu_count=0
-    while IFS= read -r host; do
-        dpu_count=$((dpu_count + 1))
-    done < <(list_zero_trust_dpu_hosts)
-
-    if [ "${dpu_count}" -lt 1 ]; then
+    mapfile -t workers < <(list_zt_tenant_workers)
+    if [ "${#workers[@]}" -eq 0 ]; then
         echo "ERROR: No Zero Trust DPU hosts (WORKER_<N>_DPU_BMC_IPS); cannot derive tenant worker count" >&2
         return 1
     fi
 
-    while IFS= read -r host; do
+    for host in "${workers[@]}"; do
         for variable in "WORKER_${host}_BMC_IP" "WORKER_${host}_BMC_USER" "WORKER_${host}_BMC_PASSWORD" "WORKER_${host}_BOOT_MAC" "WORKER_${host}_ROOT_DEVICE"; do
             if [ -z "${!variable:-}" ]; then
                 echo "ERROR: Missing ${variable} for tenant BareMetalHost (same BMC as DPU host ${host})" >&2
                 return 1
             fi
         done
-    done < <(list_zero_trust_dpu_hosts)
+    done
 
     # The InfraEnv/HostedCluster needs an SSH public key; fail here instead of
     # after the control plane has been created.

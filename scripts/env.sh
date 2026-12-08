@@ -225,6 +225,19 @@ zero_trust_dpu_node_name() {
     echo "dpu-node-worker-$1"
 }
 
+list_zt_tenant_workers() {
+    if [ -n "${tenant_worker_selection:-}" ]; then
+        printf '%s\n' "${tenant_worker_selection}" | tr ',' '\n' | sort -n
+    else
+        list_zero_trust_dpu_hosts
+    fi
+}
+
+zt_tenant_worker_name() {
+    local variable="WORKER_${1}_NAME"
+    printf '%s\n' "${!variable:-zt-tenant-worker-${1}}"
+}
+
 # Deployment-configuration checks abort the run on a partial or stale .env.
 # clean-all tears down whatever a previous run left behind (including a run
 # that failed mid-way), so cleanup.sh sets SKIP_DEPLOYMENT_VALIDATION=true
