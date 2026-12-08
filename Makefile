@@ -307,6 +307,13 @@ scale-in-zt-dpus: validate-zt-mode
 deploy-zt-tenant-cluster:
 	@bash $(ZT_TENANT_SCRIPT) deploy
 
+.PHONY: add-zt-tenant-cluster check-zt-tenant-cluster
+add-zt-tenant-cluster:
+	@bash $(ZT_TENANT_SCRIPT) add
+
+check-zt-tenant-cluster:
+	@bash $(ZT_TENANT_SCRIPT) check-add
+
 # Offline tenant env check; first step of all-zt (no-op unless
 # ZT_DEPLOY_TENANT_CLUSTER=true, decided in scripts/zt-tenant-cluster.sh).
 .PHONY: validate-zt-tenant-config
@@ -740,6 +747,8 @@ help:
 	@echo "  all-zt            - Zero Trust setup through DPU services and hosted-cluster authorization"
 	@echo "                     Set ZT_DEPLOY_TENANT_CLUSTER=true to end with the tenant HostedCluster (full flow)"
 	@echo "  deploy-zt-tenant-cluster - After all-zt: tenant HostedCluster on physical hosts (MCE Agent + BMH; see docs)"
+	@echo "  add-zt-tenant-cluster   - Deploy a separate tenant with TENANT_NAME=tenant2 TENANT_WORKERS=2"
+	@echo "  check-zt-tenant-cluster - Check the same tenant and worker selection against the management cluster"
 	@echo "  create-cluster    - Create a new cluster"
 	@echo "  create-day2-cluster - Create a day2 cluster for worker nodes with DPUs"
 	@echo "  get-day2-iso      - Get ISO URL for worker nodes with DPUs (uses day2 cluster)"

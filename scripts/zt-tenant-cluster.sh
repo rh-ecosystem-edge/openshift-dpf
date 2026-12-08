@@ -14,6 +14,11 @@ source "${SCRIPT_DIR}/utils.sh"
 source "${SCRIPT_DIR}/tools.sh"
 # shellcheck source=scripts/validate-env.sh
 source "${SCRIPT_DIR}/validate-env.sh"
+# shellcheck source=scripts/zt-tenant-placement.sh
+source "${SCRIPT_DIR}/zt-tenant-placement.sh"
+
+tenant_worker_selection=""
+tenant_worker_plan=""
 
 # -----------------------------------------------------------------------------
 # Validation
@@ -256,13 +261,19 @@ create_tenant_pull_secret() {
 }
 
 create_tenant_hostedcluster_skip_nodepool() {
-    local ns="${CLUSTERS_NAMESPACE}"
-    local agent_ns
+    local mode="$1" ns="${CLUSTERS_NAMESPACE}"
+    local agent_ns cluster
     agent_ns="$(zt_tenant_agent_namespace)"
     ensure_hypershift_cli || return 1
 
     _restore_mgmt_kubeconfig
-    if oc get hostedcluster -n "${ns}" "${ZT_TENANT_CLUSTER_NAME}" &>/dev/null; then
+    cluster="$(oc get hostedcluster -n "${ns}" "${ZT_TENANT_CLUSTER_NAME}" --ignore-not-found -o json)" || return 1
+    if [ -n "${cluster}" ]; then
+        if [ "${mode}" = add ]; then
+            log "ERROR" "HostedCluster ${ns}/${ZT_TENANT_CLUSTER_NAME} already exists"
+            return 1
+        fi
+        tenant_hostedcluster_uid "${cluster}" >/dev/null || return 1
         local platform_ok recon_ok
         platform_ok="$(_tenant_hc_condition "${ns}" "${ZT_TENANT_CLUSTER_NAME}" "PlatformCredentialsFound")"
         recon_ok="$(_tenant_hc_condition "${ns}" "${ZT_TENANT_CLUSTER_NAME}" "ReconciliationSucceeded")"
@@ -284,7 +295,11 @@ create_tenant_hostedcluster_skip_nodepool() {
     fi
 
     local ssh_key
+    local -a placement_args=()
     ssh_key="$(_tenant_ssh_key_path)" || return 1
+    if [ "${mode}" = add ]; then
+        placement_args=(--annotations "${tenant_worker_annotation}=${tenant_worker_plan}")
+    fi
 
     log [INFO] "Creating tenant HostedCluster ${ZT_TENANT_CLUSTER_NAME} (Agent platform, NodePool deferred)..."
     ensure_tenant_namespace "${agent_ns}" || return 1
@@ -302,7 +317,7 @@ create_tenant_hostedcluster_skip_nodepool() {
         --service-cidr "${ZT_TENANT_SERVICE_NETWORK_CIDR}" \
         --agent-namespace "${agent_ns}" \
         --node-pool-replicas -1 \
-        --arch "${ZT_TENANT_NODEPOOL_ARCH}"
+        --arch "${ZT_TENANT_NODEPOOL_ARCH}" "${placement_args[@]}" || return 1
 
     _restore_mgmt_kubeconfig
     log [INFO] "Waiting for tenant agent namespace ${agent_ns}..."
@@ -335,19 +350,20 @@ create_tenant_infraenv() {
 }
 
 apply_tenant_bmhs() {
-    local ns host i name name_var out
+    local mode="$1" ns host i name existing
     ns="$(zt_tenant_agent_namespace)"
     mkdir -p "${ZT_TENANT_GENERATED_DIR}"
 
     i=0
     while IFS= read -r host; do
-        name_var="WORKER_${host}_NAME"
-        name="${!name_var}"
-        if [ -z "${name}" ]; then
-            name="zt-tenant-worker-${host}"
-        fi
+        name="$(zt_tenant_worker_name "${host}")"
 
-        if oc get bmh -n "${ns}" "${name}" &>/dev/null; then
+        existing="$(oc get bmh -n "${ns}" "${name}" --ignore-not-found -o name)" || return 1
+        if [ -n "${existing}" ]; then
+            if [ "${mode}" = add ]; then
+                log [ERROR] "BareMetalHost ${ns}/${name} already exists"
+                return 1
+            fi
             log [INFO] "BareMetalHost ${ns}/${name} already exists; skipping"
             continue
         fi
@@ -387,26 +403,36 @@ apply_tenant_bmhs() {
             "<ROOT_DEVICE>" "$root_dev" \
             "<BMH_INSPECTION_MODE>" "$bmh_inspection_mode"
 
-        retry 5 10 apply_manifest "${ZT_TENANT_GENERATED_DIR}/${name}-bmc-secret.yaml" true
-        retry 5 10 apply_manifest "${ZT_TENANT_GENERATED_DIR}/${name}-bmh.yaml" true
+        if [ "${mode}" = add ]; then
+            oc create -f "${ZT_TENANT_GENERATED_DIR}/${name}-bmc-secret.yaml" || return 1
+        else
+            retry 5 10 apply_manifest "${ZT_TENANT_GENERATED_DIR}/${name}-bmc-secret.yaml" true || return 1
+        fi
+        oc create -f "${ZT_TENANT_GENERATED_DIR}/${name}-bmh.yaml" || return 1
 
         i=$((i + 1))
-    done < <(list_zero_trust_dpu_hosts)
+    done < <(list_zt_tenant_workers)
 
     log [INFO] "Submitted ${i} BareMetalHost(s) for tenant discovery"
     _tenant_log_discovery_prereqs
 }
 
+tenant_agents_registered() {
+    local agents
+    agents="$(tenant_agent_names "$1")" || return 1
+    [ -n "${agents}" ] && [ "$(wc -l <<< "${agents}")" -eq "$2" ]
+}
+
 wait_for_agents_registered() {
     local ns expected
     ns="$(zt_tenant_agent_namespace)"
-    expected="$(list_zero_trust_dpu_hosts | wc -l | tr -d ' ')"
+    expected="$(list_zt_tenant_workers | wc -l | tr -d ' ')"
     log [INFO] "Waiting for ${expected} Agent(s) in ${ns} (namespace must exist)..."
     if ! retry 5 5 oc get namespace "${ns}" &>/dev/null; then
         log [ERROR] "Tenant hosted control plane namespace ${ns} missing; HostedCluster not created?"
         return 1
     fi
-    if ! retry 120 15 bash -c "oc get agents.agent-install.openshift.io -n '${ns}' --no-headers 2>/dev/null | wc -l | tr -d ' ' | grep -qx ${expected}"; then
+    if ! retry 120 15 tenant_agents_registered "${ns}" "${expected}"; then
         log [ERROR] "Expected ${expected} Agent(s); current:"
         oc get agents.agent-install.openshift.io -n "${ns}" || true
         return 1
@@ -414,18 +440,20 @@ wait_for_agents_registered() {
 }
 
 label_agents_for_nodepool() {
-    local ns a
+    local ns agents a
     ns="$(zt_tenant_agent_namespace)"
+    agents="$(tenant_agent_names "${ns}")" || return 1
     log [INFO] "Labeling Agents with ${ZT_TENANT_AGENT_LABEL_KEY}=${ZT_TENANT_CLUSTER_NAME}..."
-    for a in $(oc get agents.agent-install.openshift.io -n "${ns}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
-        oc label agent -n "${ns}" "${a}" "${ZT_TENANT_AGENT_LABEL_KEY}=${ZT_TENANT_CLUSTER_NAME}" --overwrite
+    for a in ${agents}; do
+        oc label agent -n "${ns}" "${a}" "${ZT_TENANT_AGENT_LABEL_KEY}=${ZT_TENANT_CLUSTER_NAME}" --overwrite || return 1
     done
 }
 
 approve_agents_if_needed() {
-    local ns a approved
+    local ns agents a approved
     ns="$(zt_tenant_agent_namespace)"
-    for a in $(oc get agents.agent-install.openshift.io -n "${ns}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+    agents="$(tenant_agent_names "${ns}")" || return 1
+    for a in ${agents}; do
         approved=$(oc get agent -n "${ns}" "${a}" -o jsonpath='{.spec.approved}' 2>/dev/null || echo "false")
         if [ "${approved}" != "true" ]; then
             log [INFO] "Approving Agent ${a}"
@@ -448,10 +476,10 @@ _tenant_nodepool_agent_spec_ok() {
 }
 
 ensure_tenant_nodepool() {
-    local ns="${CLUSTERS_NAMESPACE}"
-    local replicas agent_ns merge_patch
+    local mode="$1" ns="${CLUSTERS_NAMESPACE}"
+    local replicas agent_ns pool merge_patch
     agent_ns="$(zt_tenant_agent_namespace)"
-    replicas="$(list_zero_trust_dpu_hosts | wc -l | tr -d ' ')"
+    replicas="$(list_zt_tenant_workers | wc -l | tr -d ' ')"
 
     ensure_hypershift_cli || return 1
 
@@ -461,7 +489,18 @@ ensure_tenant_nodepool() {
         --argjson replicas "${replicas}" \
         '{spec: {replicas: $replicas, platform: {agent: {agentLabelSelector: {matchLabels: {($lk): $lv}}}}}}')"
 
-    if oc get nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" &>/dev/null; then
+    pool="$(oc get nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --ignore-not-found -o json)" || return 1
+    if [ -n "${pool}" ]; then
+        if [ "${mode}" = add ]; then
+            log "ERROR" "NodePool ${ns}/${ZT_TENANT_NODEPOOL_NAME} already exists"
+            return 1
+        fi
+        if ! jq -e --arg tenant "${ZT_TENANT_CLUSTER_NAME}" '
+            .spec.clusterName == $tenant and .spec.platform.type == "Agent" and .metadata.deletionTimestamp == null
+        ' <<< "${pool}" >/dev/null; then
+            log "ERROR" "NodePool ${ns}/${ZT_TENANT_NODEPOOL_NAME} is not an active Agent NodePool for ${ZT_TENANT_CLUSTER_NAME}"
+            return 1
+        fi
         log [INFO] "NodePool ${ZT_TENANT_NODEPOOL_NAME} exists; setting replicas=${replicas} and agentLabelSelector"
         oc patch nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --type=merge -p "${merge_patch}" || {
             log [ERROR] "Failed to patch NodePool ${ZT_TENANT_NODEPOOL_NAME}"
@@ -475,7 +514,7 @@ ensure_tenant_nodepool() {
             --cluster-name "${ZT_TENANT_CLUSTER_NAME}" \
             --replicas "${replicas}" \
             --release-image "${ZT_TENANT_OCP_RELEASE_IMAGE}" \
-            --arch "${ZT_TENANT_NODEPOOL_ARCH}"
+            --arch "${ZT_TENANT_NODEPOOL_ARCH}" || return 1
         _restore_mgmt_kubeconfig
         oc patch nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --type=merge -p "${merge_patch}" || {
             log [ERROR] "Failed to configure NodePool ${ZT_TENANT_NODEPOOL_NAME} (agent label selector / replicas)"
@@ -487,11 +526,18 @@ ensure_tenant_nodepool() {
 }
 
 write_tenant_kubeconfig() {
-    local ns="${CLUSTERS_NAMESPACE}"
+    local ns="${CLUSTERS_NAMESPACE}" kube output
+    kube="$(zt_tenant_kubeconfig_path)"
+    validate_tenant_kubeconfig_path "${kube}" || return 1
+    kube="$(canonical_path "${kube}")" || return 1
     ensure_hypershift_cli || return 1
-    log [INFO] "Writing tenant kubeconfig to ${ZT_TENANT_KUBECONFIG}..."
-    hypershift create kubeconfig --namespace "${ns}" --name "${ZT_TENANT_CLUSTER_NAME}" > "${ZT_TENANT_KUBECONFIG}"
-    chmod 600 "${ZT_TENANT_KUBECONFIG}" || true
+    log [INFO] "Writing tenant kubeconfig to ${kube}..."
+    output="$(mktemp "${kube}.XXXXXX")" || return 1
+    if ! hypershift create kubeconfig --namespace "${ns}" --name "${ZT_TENANT_CLUSTER_NAME}" > "${output}" ||
+       ! mv -fT -- "${output}" "${kube}"; then
+        rm -f -- "${output}"
+        return 1
+    fi
     _restore_mgmt_kubeconfig
 }
 
@@ -508,8 +554,8 @@ _tenant_workers_ready() {
 
 wait_tenant_workers_ready() {
     local expected kube
-    expected="$(list_zero_trust_dpu_hosts | wc -l | tr -d ' ')"
-    kube="${ZT_TENANT_KUBECONFIG}"
+    expected="$(list_zt_tenant_workers | wc -l | tr -d ' ')"
+    kube="$(zt_tenant_kubeconfig_path)"
     log [INFO] "Waiting for ${expected} Ready worker node(s) on tenant cluster..."
     retry 120 15 --no-dump-on-failure _tenant_api_reachable "${kube}" || true
     if ! retry 90 20 --no-dump-on-failure _tenant_workers_ready "${kube}" "${expected}"; then
@@ -524,46 +570,105 @@ wait_tenant_workers_ready() {
 # Main
 # -----------------------------------------------------------------------------
 
-deploy_zt_tenant_cluster() {
-    get_kubeconfig
+set_tenant_management_kubeconfig() {
+    get_kubeconfig || return 1
     MGMT_KUBECONFIG="$(canonical_path "${KUBECONFIG}")"
     export MGMT_KUBECONFIG
     export KUBECONFIG="${MGMT_KUBECONFIG}"
-    mkdir -p "${ZT_TENANT_GENERATED_DIR}"
+}
 
-    validate_zt_tenant_configuration || return 1
+provision_zt_tenant_cluster() {
+    local mode="$1" cluster uid reusable_uid="" agent_ns
     wait_for_dpfhcp_provisioner_ready || return 1
 
     ensure_mce_assisted || return 1
     ensure_agent_service_config || return 1
     ensure_metal3_watch_all_namespaces || return 1
 
-    create_tenant_hostedcluster_skip_nodepool || return 1
+    create_tenant_hostedcluster_skip_nodepool "${mode}" || return 1
+    cluster="$(oc get hostedcluster -n "${CLUSTERS_NAMESPACE}" "${ZT_TENANT_CLUSTER_NAME}" -o json)" || return 1
+    uid="$(tenant_hostedcluster_uid "${cluster}")" || return 1
+    if [ "${mode}" = add ]; then
+        if ! jq -e --arg key "${tenant_worker_annotation}" --arg plan "${tenant_worker_plan}" '
+            .metadata.annotations[$key] == $plan
+        ' <<< "${cluster}" >/dev/null; then
+            log [ERROR] "HostedCluster ${ZT_TENANT_CLUSTER_NAME} does not have the expected worker allocation"
+            return 1
+        fi
+    else
+        reusable_uid="${uid}"
+    fi
+    tenant_worker_reservations create "${uid}" || return 1
     wait_tenant_hosted_cluster_platform_ready || return 1
 
-    local agent_ns
     agent_ns="$(zt_tenant_agent_namespace)"
     create_tenant_pull_secret "${agent_ns}" || return 1
     create_tenant_infraenv || return 1
-    apply_tenant_bmhs || return 1
+    check_tenant_host_placement "${reusable_uid}" || return 1
+    apply_tenant_bmhs "${mode}" || return 1
 
     wait_for_agents_registered || return 1
     label_agents_for_nodepool || return 1
     approve_agents_if_needed || return 1
 
     wait_tenant_hosted_cluster_for_nodepool || return 1
-    ensure_tenant_nodepool || return 1
+    ensure_tenant_nodepool "${mode}" || return 1
 
     write_tenant_kubeconfig || return 1
     wait_tenant_workers_ready || return 1
 
-    log [INFO] "Tenant HostedCluster ${ZT_TENANT_CLUSTER_NAME} is ready; kubeconfig: ${ZT_TENANT_KUBECONFIG}"
+    log [INFO] "Tenant HostedCluster ${ZT_TENANT_CLUSTER_NAME} is ready; kubeconfig: $(zt_tenant_kubeconfig_path)"
+}
+
+check_tenant_worker_allocation() {
+    local mode="$1" cluster uid=""
+    tenant_worker_plan="$(build_tenant_worker_plan | jq -cs .)" || return 1
+    check_tenant_cluster_and_nodepool_names "${mode}" || return 1
+    if [ "${mode}" = deploy ]; then
+        cluster="$(oc get hostedcluster -n "${CLUSTERS_NAMESPACE}" "${ZT_TENANT_CLUSTER_NAME}" --ignore-not-found -o json)" || return 1
+        if [ -n "${cluster}" ]; then
+            uid="$(tenant_hostedcluster_uid "${cluster}")" || return 1
+        fi
+    fi
+    check_tenant_host_placement "${uid}" || return 1
+    tenant_worker_reservations check "${uid}"
+}
+
+deploy_zt_tenant_cluster() {
+    validate_zt_tenant_configuration || return 1
+    set_tenant_management_kubeconfig || return 1
+    check_tenant_worker_allocation deploy || return 1
+    provision_zt_tenant_cluster deploy
+}
+
+add_zt_tenant_cluster() {
+    local action="$1"
+    tenant_worker_selection="${TENANT_WORKERS:-}"
+    validate_add_zt_tenant_selection || return 1
+
+    ZT_TENANT_CLUSTER_NAME="${TENANT_NAME}"
+    ZT_TENANT_NODEPOOL_NAME="${TENANT_NAME}-workers"
+    ZT_TENANT_INFRAENV_NAME="zt-${TENANT_NAME}-infraenv"
+    ZT_TENANT_GENERATED_DIR="${ZT_TENANT_GENERATED_DIR}/${TENANT_NAME}"
+
+    validate_zt_tenant_configuration || return 1
+    set_tenant_management_kubeconfig || return 1
+    check_tenant_worker_allocation add || return 1
+    check_tenant_dpu_workers || return 1
+    log "INFO" "Tenant ${ZT_TENANT_CLUSTER_NAME}: workers ${tenant_worker_selection} passed allocation checks"
+
+    if [ "${action}" = add ]; then
+        provision_zt_tenant_cluster add
+    fi
 }
 
 main() {
     case "${1:-deploy}" in
         deploy)
             deploy_zt_tenant_cluster
+            ;;
+        add | check-add)
+            add_zt_tenant_cluster "$1"
             ;;
         validate)
             # Offline env check only; no cluster calls.
@@ -589,7 +694,7 @@ main() {
             fi
             ;;
         *)
-            log [INFO] "Usage: $0 [deploy|validate|preflight|deploy-if-enabled]"
+            log [INFO] "Usage: $0 [deploy|add|check-add|validate|preflight|deploy-if-enabled]"
             exit 1
             ;;
     esac
