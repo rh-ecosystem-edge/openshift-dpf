@@ -223,6 +223,20 @@ Lab checklist:
 
 To run both phases in one command, set `ZT_DEPLOY_TENANT_CLUSTER=true` (in `.env` or on the command line) before `make all-zt`; it validates the tenant configuration first and the tenant phase comes after `verify-zt-deployment`. Every phase is idempotent, so a failed run can be resumed by repeating the same command.
 
+#### Delete a Zero Trust tenant
+
+Run the target from a shell where `oc get hostedcontrolplane -A` lists the hosted control planes on the management cluster.
+
+```bash
+make delete-zt-tenant-cluster TENANT_NAME=tenant2
+```
+
+The target uses the current `oc` context and requires a unique Agent HostedCluster with the supplied name and a dedicated agent namespace. It protects DPF provisioner-owned HostedClusters regardless of their name. Every BareMetalHost in the agent namespace must reference a tenant InfraEnv by its InfraEnv label. The target reads those InfraEnv names from the management cluster, including custom names.
+
+The target annotates the tenant's Cluster API Machines to skip node draining because the entire tenant is being deprovisioned. It waits for the NodePools and Machines to delete, then waits for BareMetalHost deprovisioning before deleting the HostedCluster.
+
+After deleting the HostedCluster, the target waits for the dedicated control-plane namespace and worker reservations to clear. If the HostedCluster is already absent, the target reports identifiable leftover resources for inspection. Resolve any reported resource error before rerunning the command or deploying a new tenant with the same name.
+
 ### Custom Registry
 
 ```bash
