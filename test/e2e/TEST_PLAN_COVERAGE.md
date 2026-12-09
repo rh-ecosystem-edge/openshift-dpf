@@ -24,8 +24,9 @@ A test-case ID can be covered by a shared suite or by a workflow outside the loc
 | `service-chain-path-update` | `TC-SVC-003` | Individual | Changes and restores the DPU service-chain path. The PR commit subject names `TC-SVC-003`. [PR #304 commit](https://github.com/rh-ecosystem-edge/openshift-dpf/commit/e3812e5b1aeec42ef17b5a939031d266344cf7b0) |
 | `mtu` | `TC-MTU-003` | Shared suite (one confirmed case) | Selects the confirmed MTU case. [PR #308 commit](https://github.com/rh-ecosystem-edge/openshift-dpf/commit/ce27c74525aebd9346a482719c9a3c846c9fcab0) |
 | `mtu-controlplane` | `TC-MTU-003` | Individual | Changes `controlPlaneMTU` before recreating the DPUDeployment. [PR #308 commit](https://github.com/rh-ecosystem-edge/openshift-dpf/commit/ce27c74525aebd9346a482719c9a3c846c9fcab0) |
-| `resiliency` | `TC-RES-013` | Shared suite | Selects the worker drain case. |
+| `resiliency` | `TC-RES-013`, `TC-RES-017` | Shared suite | Selects both drain cases. |
 | `resiliency-worker-cordon-drain` | `TC-RES-013` | Individual | Cordons and drains one management DPU host worker, verifies DaemonSet readiness, and validates workload recovery after uncordon. |
+| `resiliency-control-plane-cordon-drain` | `TC-RES-017` | Individual | Drains one management control-plane node hosting a HyperShift control-plane pod, verifies eviction and relocation, and checks recovery after uncordon. |
 | `dpfctl` | `TC-LOG-001` | Individual | Collects standalone SOS reports from discovered host and DPU workers. [PR #428](https://github.com/rh-ecosystem-edge/openshift-dpf/pull/428) |
 
 `TC-DPUD-001` has no individual label; focus its Ginkgo test name if you need to select it separately:
@@ -71,9 +72,9 @@ These selectors exist to organize execution but are not assigned test-plan IDs b
 
 ## Smoke selection
 
-The `smoke` label selects Sanity, TC-RES-013, TC-LOG-001, TC-DPUD-002, TC-DPUD-004, TC-DPUD-005, TC-DPUD-006, TC-SVC-001, TC-SVC-003, and TC-INST-003. TC-LOG-002 runs through the existing `AfterSuite` hook.
+The `smoke` label selects Sanity, TC-RES-013, TC-RES-017, TC-LOG-001, TC-DPUD-002, TC-DPUD-004, TC-DPUD-005, TC-DPUD-006, TC-SVC-001, TC-SVC-003, and TC-INST-003. TC-LOG-002 runs through the existing `AfterSuite` hook.
 
-TC-RES-013 also carries `disruptive`. Populate the configured management workload namespace before running the filter. Use `smoke && !disruptive` to exclude the worker drain.
+Both drain cases also carry `disruptive`. TC-RES-013 requires pods in the configured management workload namespace. TC-RES-017 requires at least three Ready, schedulable management control-plane nodes. Use `smoke && !disruptive` to exclude both drain cases.
 
 ## Prow daily and biweekly E2E pipelines
 

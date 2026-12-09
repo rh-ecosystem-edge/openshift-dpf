@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	nvipamv1 "github.com/nvidia/doca-platform/third_party/api/nvipam/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +31,8 @@ const (
 	ovnNodeComponentLabel      = "app.kubernetes.io/component"
 	ovnNodeComponentLabelValue = "ovnkube-node"
 	hbnPodIPInterface          = "pf2dpu2_if"
+	drainSchedulabilityTimeout = 2 * time.Minute
+	drainPollInterval          = 5 * time.Second
 )
 
 // isReady reports whether the given conditions slice contains a Ready=True condition.
@@ -101,6 +105,110 @@ func podUIDsAbsentFromBaseline(baseline, current map[string]map[types.UID]bool) 
 // has no unready containers.
 func podIsReady(pod *corev1.Pod) bool {
 	return len(utils.PodReadinessProblems(pod)) == 0
+}
+
+// drainedNodePodsHealthy verifies the retained DaemonSet pods and tracked evictions.
+// It returns an error when an evicted UID remains or a retained DaemonSet pod is missing or unready.
+func drainedNodePodsHealthy(nodeName string, current, daemonPods []corev1.Pod, workloadUIDs map[types.UID]bool) error {
+	podsByUID := make(map[types.UID]*corev1.Pod, len(current))
+	for i := range current {
+		pod := &current[i]
+		if workloadUIDs[pod.UID] {
+			return fmt.Errorf("evicted workload pod %s/%s (UID %s) is still on management node %s", pod.Namespace, pod.Name, pod.UID, nodeName)
+		}
+		podsByUID[pod.UID] = pod
+	}
+	for _, daemon := range daemonPods {
+		pod := podsByUID[daemon.UID]
+		if problems := utils.PodReadinessProblems(pod); len(problems) != 0 {
+			return fmt.Errorf("DaemonSet pod %s/%s (UID %s) did not remain Ready on management node %s: %s",
+				daemon.Namespace, daemon.Name, daemon.UID, nodeName, strings.Join(problems, ", "))
+		}
+	}
+	return nil
+}
+
+// isDaemonSetPod looks up the pod's controlling owner.
+// It returns true when the owner is an apps/v1 DaemonSet.
+func isDaemonSetPod(pod *corev1.Pod) bool {
+	owner := metav1.GetControllerOf(pod)
+	return owner != nil && owner.Kind == "DaemonSet" && owner.APIVersion == appsv1.SchemeGroupVersion.String()
+}
+
+// preservedDrainPod identifies pods excluded from the drain tests' eviction checks.
+// It returns true for static mirror pods and DaemonSet pods.
+func preservedDrainPod(pod *corev1.Pod) bool {
+	_, mirror := pod.Annotations[corev1.MirrorPodAnnotationKey]
+	return mirror || isDaemonSetPod(pod)
+}
+
+// drainWorkloadUIDs selects pods on the target node that the test expects to evict.
+// It returns their UIDs for comparison after drain.
+func drainWorkloadUIDs(pods []corev1.Pod, nodeName string) map[types.UID]bool {
+	uids := make(map[types.UID]bool)
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Spec.NodeName == nodeName && !preservedDrainPod(pod) {
+			uids[pod.UID] = true
+		}
+	}
+	return uids
+}
+
+// readyDrainWorkloads lists active pods in the configured management workload namespace.
+// It returns the Ready pods or an error if a pod is unready or the required workload is missing.
+func readyDrainWorkloads(ctx context.Context, c client.Client, namespace string, required bool) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(namespace)); err != nil {
+		if !required && apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list workload pods in management namespace %s: %w", namespace, err)
+	}
+
+	active := make([]corev1.Pod, 0, len(pods.Items))
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
+		if problems := utils.PodReadinessProblems(pod); len(problems) != 0 {
+			return nil, fmt.Errorf("workload pod %s/%s on management node %q is not Ready: %s",
+				pod.Namespace, pod.Name, pod.Spec.NodeName, strings.Join(problems, ", "))
+		}
+		active = append(active, *pod)
+	}
+	if required && len(active) == 0 {
+		return nil, fmt.Errorf("no active workload pods exist in management namespace %s", namespace)
+	}
+	return active, nil
+}
+
+// workloadPodNames collects names from the pod snapshots for diagnostics.
+// It returns the names in sorted order.
+func workloadPodNames(pods []corev1.Pod) []string {
+	names := make([]string, 0, len(pods))
+	for _, pod := range pods {
+		names = append(names, pod.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// compareDrainWorkloads compares the recovered pod count and eviction identities with the baseline.
+// It returns an error if the count differs or an original evicted UID is present.
+func compareDrainWorkloads(namespace string, baseline, current []corev1.Pod, evictedUIDs map[types.UID]bool) error {
+	if len(current) != len(baseline) {
+		return fmt.Errorf("workload pods in namespace %s: expected %d Ready pods %v, found %d Ready pods %v",
+			namespace, len(baseline), workloadPodNames(baseline), len(current), workloadPodNames(current))
+	}
+	for _, pod := range current {
+		if evictedUIDs[pod.UID] {
+			return fmt.Errorf("workload pod %s/%s on management node %s still has pre-drain UID %s",
+				namespace, pod.Name, pod.Spec.NodeName, pod.UID)
+		}
+	}
+	return nil
 }
 
 // PodInfo contains a pod's name, namespace, node, and IP.
