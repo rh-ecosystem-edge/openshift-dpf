@@ -498,6 +498,7 @@ E2E_GO_TIMEOUT ?= 4h30m
 E2E_ENV_FILE ?= .env.test
 E2E_ENV_FILE := $(abspath $(E2E_ENV_FILE))
 
+test-go-e2e: E2E_GO_LABEL_FILTER := resiliency-control-plane-cordon-drain
 test-go-e2e:
 	@echo "================================================================================"
 	@echo "Running Go E2E tests (label-filter: $(E2E_GO_LABEL_FILTER))..."
