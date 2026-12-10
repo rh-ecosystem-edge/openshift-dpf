@@ -217,8 +217,6 @@ validate_zero_trust_redfish_configuration() {
 }
 
 validate_zero_trust_mode() {
-    local variable
-
     if [ "${DPF_DEPLOYMENT_MODE:-}" != "zero-trust" ]; then
         echo "ERROR: Zero Trust validation requires DPF_DEPLOYMENT_MODE=zero-trust" >&2
         return 1
@@ -230,14 +228,10 @@ validate_zero_trust_mode() {
     fi
     validate_zero_trust_redfish_configuration || return 1
 
-    for variable in \
-        BFB_URL \
-        ZT_DPU_REBOOT_IMAGE; do
-        if [ -z "${!variable:-}" ]; then
-            echo "ERROR: Zero Trust installation requires ${variable}" >&2
-            return 1
-        fi
-    done
+    if [ -z "${BFB_URL:-}" ]; then
+        echo "ERROR: Zero Trust installation requires BFB_URL" >&2
+        return 1
+    fi
     if [ -z "${ZT_DPU_DISCOVERY_NAME:-}" ]; then
         echo "ERROR: Zero Trust installation requires ZT_DPU_DISCOVERY_NAME" >&2
         return 1
