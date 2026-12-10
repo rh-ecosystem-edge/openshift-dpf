@@ -14,7 +14,8 @@ require (
 	sigs.k8s.io/controller-runtime v0.24.1
 )
 
-replace github.com/nvidia/doca-platform => github.com/nvidia/doca-platform v0.1.0-latest-stable.0.20261204020111-7af627cc6c30
+// Use the temporary E2E helper export branch until NVIDIA/doca-platform#75 lands.
+replace github.com/nvidia/doca-platform => github.com/tsorya/doca-platform v0.0.0-20261210162600-0d9dd9872e81
 
 require (
 	github.com/Azure/go-ansiterm v0.0.0-20230124172434-306776ec8161 // indirect
