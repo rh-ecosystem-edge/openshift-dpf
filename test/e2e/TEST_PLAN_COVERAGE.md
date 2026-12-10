@@ -26,7 +26,7 @@ A test-case ID can be covered by a shared suite or by a workflow outside the loc
 | `mtu-controlplane` | `TC-MTU-003` | Individual | Changes `controlPlaneMTU` before recreating the DPUDeployment. [PR #308 commit](https://github.com/rh-ecosystem-edge/openshift-dpf/commit/ce27c74525aebd9346a482719c9a3c846c9fcab0) |
 | `resiliency` | `TC-RES-013`, `TC-RES-017` | Shared suite | Selects both drain cases. |
 | `resiliency-worker-cordon-drain` | `TC-RES-013` | Individual | Cordons and drains one management DPU host worker, verifies DaemonSet readiness, and validates workload recovery after uncordon. |
-| `resiliency-control-plane-cordon-drain` | `TC-RES-017` | Individual | Drains one management control-plane node hosting a HyperShift control-plane pod, verifies eviction and relocation, and checks recovery after uncordon. |
+| `resiliency-control-plane-cordon-drain` | `TC-RES-017` | Individual | Drains one management control-plane node hosting a HyperShift pod. Checks DPF eviction and hosted API access, verifies relocation when a peer is available, and requires recovery after uncordon. |
 | `dpfctl` | `TC-LOG-001` | Individual | Collects standalone SOS reports from discovered host and DPU workers. [PR #428](https://github.com/rh-ecosystem-edge/openshift-dpf/pull/428) |
 
 `TC-DPUD-001` has no individual label; focus its Ginkgo test name if you need to select it separately:

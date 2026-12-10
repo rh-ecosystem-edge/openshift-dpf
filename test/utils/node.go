@@ -4,10 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/kubectl/pkg/drain"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -174,7 +180,7 @@ func RestoreDrainNodeSchedulability(ctx context.Context, c client.Client, origin
 }
 
 // DrainNode evicts eligible pods from a cordoned node using the caller's drain policy.
-// It returns an error if eviction is unavailable or the drain fails.
+// It retries connection resets within ctx and only reselects pods from the original drain.
 func DrainNode(ctx context.Context, nodeName string, helper drain.Helper) error {
 	helper.Ctx = ctx
 	if helper.DisableEviction {
@@ -183,12 +189,52 @@ func DrainNode(ctx context.Context, nodeName string, helper drain.Helper) error 
 	if err := RequirePodEviction(helper.Client); err != nil {
 		return fmt.Errorf("drain node %s: %w", nodeName, err)
 	}
-	if err := drain.RunNodeDrain(&helper, nodeName); err != nil {
-		return fmt.Errorf("drain node %s within %s: %w", nodeName, helper.Timeout, err)
+	var originalUIDs map[types.UID]bool
+	for {
+		list, errs := helper.GetPodsForDeletion(nodeName)
+		var err error = utilerrors.NewAggregate(errs)
+		if err == nil {
+			pods := list.Pods()
+			if originalUIDs == nil {
+				if warnings := list.Warnings(); warnings != "" {
+					fmt.Fprintf(helper.ErrOut, "WARNING: %s\n", warnings)
+				}
+				originalUIDs = make(map[types.UID]bool, len(pods))
+				for _, pod := range pods {
+					originalUIDs[pod.UID] = true
+				}
+			} else {
+				// Controllers can bind replacements back to a cordoned node.
+				pods = slices.DeleteFunc(pods, func(pod corev1.Pod) bool { return !originalUIDs[pod.UID] })
+			}
+			err = helper.DeleteOrEvictPods(pods)
+		}
+		if err == nil {
+			return nil
+		}
+		if !isDrainConnectionReset(err) {
+			return fmt.Errorf("drain node %s within %s: %w", nodeName, helper.Timeout, err)
+		}
+		fmt.Fprintf(helper.ErrOut, "Retrying drain on %s after an API connection reset: %v\n", nodeName, err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("drain node %s: %w after API connection reset: %v", nodeName, ctx.Err(), err)
+		case <-time.After(helper.EvictErrorRetryDelay):
+		}
 	}
-	// Controllers can bind replacement infrastructure pods back to the cordoned node.
-	// RunNodeDrain waits for the UIDs it originally selected to disappear.
-	return nil
+}
+
+func isDrainConnectionReset(err error) bool {
+	if aggregate, ok := err.(utilerrors.Aggregate); ok {
+		for _, cause := range aggregate.Errors() {
+			if !isDrainConnectionReset(cause) {
+				return false
+			}
+		}
+		return true
+	}
+	// Kubectl drain formats eviction and pod read errors without preserving their causes.
+	return utilnet.IsConnectionReset(err) || strings.HasSuffix(err.Error(), ": "+syscall.ECONNRESET.Error())
 }
 
 // RequirePodEviction verifies that the server advertises policy/v1 pod eviction.

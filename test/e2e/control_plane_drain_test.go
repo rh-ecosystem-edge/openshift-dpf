@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -30,9 +31,10 @@ const (
 )
 
 type controlPlaneDrainTarget struct {
-	node       *corev1.Node
-	controller drainPodController
-	pod        corev1.Pod
+	node              *corev1.Node
+	controller        drainPodController
+	pod               corev1.Pod
+	hasRelocationPeer bool
 }
 
 type drainPodController struct {
@@ -116,11 +118,15 @@ var _ = Describe("TC-RES-017: Cordon and drain one management control-plane node
 			Expect(err).NotTo(HaveOccurred(), "TC-RES-017 preflight: find DPF pods in management namespace %s", cfg.DPFNamespace)
 			target = selectControlPlaneDrainTarget(management, baseline.hosted, dpfPods)
 			if target.node == nil {
-				Skip(fmt.Sprintf("TC-RES-017 found no eligible management control-plane node hosting a Ready HyperShift control-plane pod in %s and clear of preserved pods in %s",
+				Skip(fmt.Sprintf("TC-RES-017 found no eligible management control-plane node with a Ready HyperShift control-plane pod in %s and no preserved DPF pods in %s",
 					cfg.HostedControlPlaneNamespace, cfg.DPFNamespace))
 			}
 			GinkgoWriter.Printf("TC-RES-017 target: management node %s (UID %s), %s pod %s (UID %s)\n",
 				target.node.Name, target.node.UID, target.controller, target.pod.Name, target.pod.UID)
+			if !target.hasRelocationPeer {
+				GinkgoWriter.Printf("TC-RES-017: %s has no available peer while %s is cordoned; checking replica recovery after uncordon\n",
+					target.controller, target.node.Name)
+			}
 
 			By("Recording Ready management nodes, hosted DPU workers, and baseline workload pods")
 			Expect(dpuReprovisioningPreflightFailure()).To(BeEmpty(), "TC-RES-017 preflight: DPF or cluster health before draining %s", target.node.Name)
@@ -160,7 +166,7 @@ var _ = Describe("TC-RES-017: Cordon and drain one management control-plane node
 			waitForRecovery(cleanupCtx, nil, "cleanup after interrupted drain")
 		})
 
-		It("cordons and drains the control-plane node and verifies DPF eviction and HyperShift relocation", func(specCtx SpecContext) {
+		It("cordons and drains the control-plane node and verifies DPF eviction and hosted API access", func(specCtx SpecContext) {
 			By("Rechecking the control-plane peers, selected pod, and supported eviction API")
 			nodes := &corev1.NodeList{}
 			Expect(mgmtClient.List(specCtx, nodes)).To(Succeed(), "TC-RES-017 before cordon: list management nodes")
@@ -216,7 +222,11 @@ var _ = Describe("TC-RES-017: Cordon and drain one management control-plane node
 			Expect(utils.DrainCordonedNode(specCtx, mgmtClientset, current.Name, controlPlaneDrainTimeout, GinkgoWriter)).To(Succeed(),
 				"TC-RES-017 drain: management node %s", current.Name)
 
-			By(fmt.Sprintf("Verifying namespace %s has zero pods on %s, HyperShift relocated, and the hosted API responds", cfg.DPFNamespace, current.Name))
+			verification := fmt.Sprintf("Verifying namespace %s has zero pods on %s and the hosted API responds", cfg.DPFNamespace, current.Name)
+			if target.hasRelocationPeer {
+				verification += " with a new Ready HyperShift pod on a peer"
+			}
+			By(verification)
 			Eventually(specCtx, func(ctx context.Context) error {
 				return verifyControlPlaneDrain(ctx, target, baseline.hosted[target.controller], daemonPods, evictedUIDs)
 			}).WithTimeout(controlPlaneRecoveryTimeout).WithPolling(drainPollInterval).Should(Succeed(),
@@ -259,8 +269,8 @@ func countSchedulableControlPlaneNodes(nodes []corev1.Node) int {
 	return count
 }
 
-// selectControlPlaneDrainTarget searches eligible nodes for a Ready HyperShift control-plane pod.
-// It returns the first eligible node by name and its pod, or a target with no node if none qualify.
+// selectControlPlaneDrainTarget prefers a Ready HyperShift control-plane pod with a relocation peer.
+// It selects by node and pod name within each group and falls back to a pod without a peer.
 func selectControlPlaneDrainTarget(nodes []corev1.Node, groups map[drainPodController][]corev1.Pod, dpfPods []corev1.Pod) controlPlaneDrainTarget {
 	blocked := make(map[string]bool)
 	for i := range dpfPods {
@@ -270,14 +280,16 @@ func selectControlPlaneDrainTarget(nodes []corev1.Node, groups map[drainPodContr
 		}
 	}
 	eligible := make(map[string]*corev1.Node)
+	nodesByName := make(map[string]*corev1.Node, len(nodes))
 	for i := range nodes {
 		node := &nodes[i]
+		nodesByName[node.Name] = node
 		if isSchedulableControlPlaneNode(node) && !blocked[node.Name] {
 			eligible[node.Name] = node
 		}
 	}
 
-	var target controlPlaneDrainTarget
+	var withPeer, fallback controlPlaneDrainTarget
 	for owner, pods := range groups {
 		if owner.kind != "Deployment" || (owner.name != "kube-controller-manager" && owner.name != "kube-apiserver" && owner.name != "kube-scheduler") {
 			continue
@@ -288,12 +300,62 @@ func selectControlPlaneDrainTarget(nodes []corev1.Node, groups map[drainPodContr
 			if node == nil || !podIsReady(pod) {
 				continue
 			}
+			target := &fallback
+			if hasControlPlaneRelocationPeer(pod, pods, nodesByName) {
+				target = &withPeer
+			}
 			if target.node == nil || node.Name < target.node.Name || (node.Name == target.node.Name && pod.Name < target.pod.Name) {
-				target = controlPlaneDrainTarget{node: node, controller: owner, pod: *pod}
+				*target = controlPlaneDrainTarget{node: node, controller: owner, pod: *pod}
 			}
 		}
 	}
-	return target
+	if withPeer.node != nil {
+		withPeer.hasRelocationPeer = true
+		return withPeer
+	}
+	return fallback
+}
+
+// hasControlPlaneRelocationPeer checks node selectors and required anti-affinity with sibling HyperShift replicas.
+func hasControlPlaneRelocationPeer(pod *corev1.Pod, siblings []corev1.Pod, nodes map[string]*corev1.Node) bool {
+	var terms []corev1.PodAffinityTerm
+	if affinity := pod.Spec.Affinity; affinity != nil && affinity.PodAntiAffinity != nil {
+		terms = affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	}
+	occupiedDomains := make(map[[2]string]bool)
+	for _, term := range terms {
+		selector, err := metav1.LabelSelectorAsSelector(term.LabelSelector)
+		if err != nil {
+			return false
+		}
+		for _, sibling := range siblings {
+			node := nodes[sibling.Spec.NodeName]
+			if node == nil || node.Name == pod.Spec.NodeName || !selector.Matches(labels.Set(sibling.Labels)) {
+				continue
+			}
+			if domain, exists := node.Labels[term.TopologyKey]; exists {
+				occupiedDomains[[2]string{term.TopologyKey, domain}] = true
+			}
+		}
+	}
+
+	nodeSelector := labels.SelectorFromSet(pod.Spec.NodeSelector)
+	for _, peer := range nodes {
+		if peer.Name == pod.Spec.NodeName || !isSchedulableControlPlaneNode(peer) || !nodeSelector.Matches(labels.Set(peer.Labels)) {
+			continue
+		}
+		blocked := false
+		for _, term := range terms {
+			if domain, exists := peer.Labels[term.TopologyKey]; exists && occupiedDomains[[2]string{term.TopologyKey, domain}] {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			return true
+		}
+	}
+	return false
 }
 
 // listDrainControllerPods groups active pods by Deployment or StatefulSet and resolves ReplicaSet ownership.
@@ -389,7 +451,7 @@ func verifyNoDPFPodsOnTarget(pods []corev1.Pod, namespace, nodeName string) erro
 	return nil
 }
 
-// verifyControlPlaneDrain checks the cordoned node, HyperShift relocation, and hosted API access.
+// verifyControlPlaneDrain checks the cordoned node, hosted API access, and HyperShift relocation when a peer is available.
 // It returns the first unmet drain condition or API error.
 func verifyControlPlaneDrain(ctx context.Context, target controlPlaneDrainTarget, original, daemonPods []corev1.Pod, evicted map[types.UID]bool) error {
 	if err := utils.CheckDrainNodeState(ctx, mgmtClient, target.node, true); err != nil {
@@ -405,28 +467,26 @@ func verifyControlPlaneDrain(ctx context.Context, target controlPlaneDrainTarget
 	if err := drainedNodePodsHealthy(target.node.Name, pods, daemonPods, evicted); err != nil {
 		return err
 	}
+	if _, err := hostedClientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
+		return fmt.Errorf("read nodes from hosted API while management node %s is cordoned: %w", target.node.Name, err)
+	}
+	if !target.hasRelocationPeer {
+		return nil
+	}
 	groups, _, err := listDrainControllerPods(ctx, target.controller.namespace)
 	if err != nil {
 		return err
 	}
 	current := groups[target.controller]
 	added := podUIDsAbsentFromBaseline(podUIDsByNode(original), podUIDsByNode(current))
-	relocated := false
 	for i := range current {
 		pod := &current[i]
 		if pod.Spec.NodeName != "" && pod.Spec.NodeName != target.node.Name && added[pod.Spec.NodeName][pod.UID] && podIsReady(pod) {
-			relocated = true
-			break
+			return nil
 		}
 	}
-	if !relocated {
-		return fmt.Errorf("%s has no new Ready pod on another node after eviction from %s, current pods: %v",
-			target.controller, target.node.Name, workloadPodNames(current))
-	}
-	if _, err := hostedClientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: 1}); err != nil {
-		return fmt.Errorf("read nodes from hosted API while management node %s is cordoned: %w", target.node.Name, err)
-	}
-	return nil
+	return fmt.Errorf("%s has no new Ready pod on another node after eviction from %s, current pods: %v",
+		target.controller, target.node.Name, workloadPodNames(current))
 }
 
 // checkDrainControllerPodsReady checks each tracked pod for the given controller.

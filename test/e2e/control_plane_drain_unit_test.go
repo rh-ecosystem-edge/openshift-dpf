@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // TestSelectControlPlaneDrainTarget checks topology, pod ownership, and preserved DPF pod filtering.
@@ -49,6 +50,50 @@ func TestSelectControlPlaneDrainTarget(t *testing.T) {
 	unrelated.name = "unrelated"
 	if target := selectControlPlaneDrainTarget(nodes, map[drainPodController][]corev1.Pod{unrelated: pods}, nil); target.node != nil {
 		t.Fatalf("unrelated deployment selected management node %s", target.node.Name)
+	}
+}
+
+func TestSelectControlPlaneDrainTargetPrefersRelocationPeer(t *testing.T) {
+	nodes := make([]corev1.Node, 0, 3)
+	var apiPods, managerPods []corev1.Pod
+	for _, name := range []string{"cp-a", "cp-b", "cp-c"} {
+		nodes = append(nodes, corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{
+				"node-role.kubernetes.io/control-plane": "",
+				corev1.LabelHostname:                    name,
+			}},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+		})
+		for _, component := range []string{"kube-apiserver", "kube-controller-manager"} {
+			podName := component + "-" + name
+			pod := readyWorkloadPod(podName, types.UID(podName), name)
+			pod.Labels = map[string]string{"app": component}
+			pod.Spec.NodeSelector = map[string]string{"node-role.kubernetes.io/control-plane": ""}
+			pod.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+					LabelSelector: &metav1.LabelSelector{MatchLabels: pod.Labels},
+					TopologyKey:   corev1.LabelHostname,
+				}},
+			}}
+			if component == "kube-apiserver" {
+				apiPods = append(apiPods, *pod)
+			} else if name != "cp-a" {
+				managerPods = append(managerPods, *pod)
+			}
+		}
+	}
+
+	apiServer := drainPodController{kind: "Deployment", name: "kube-apiserver"}
+	manager := drainPodController{kind: "Deployment", name: "kube-controller-manager"}
+	groups := map[drainPodController][]corev1.Pod{apiServer: apiPods}
+	target := selectControlPlaneDrainTarget(nodes, groups, nil)
+	if target.node == nil || target.node.Name != "cp-a" || target.controller != apiServer || target.hasRelocationPeer {
+		t.Fatalf("expected to drain cp-a and verify API server recovery after uncordon, got %+v", target)
+	}
+	groups[manager] = managerPods
+	target = selectControlPlaneDrainTarget(nodes, groups, nil)
+	if target.node == nil || target.node.Name != "cp-b" || target.controller != manager || !target.hasRelocationPeer {
+		t.Fatalf("expected the kube-controller-manager on cp-b with cp-a available, got %+v", target)
 	}
 }
 
