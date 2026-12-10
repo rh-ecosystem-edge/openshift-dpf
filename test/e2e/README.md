@@ -130,7 +130,7 @@ Use `-ginkgo.label-filter=<label>` or `E2E_GO_LABEL_FILTER=<label> make test-go-
 | `TC-DPUD` | `dpudeployment-lifecycle` | Shared suite includes TC-DPUD-001–006 in the internal coverage mapping; individual selectors exist for 002, 004, 005, and 006. TC-DPUD-003 has no individual spec/label in this checkout. |
 | `TC-SVC` | `dpuservice` | Confirmed mapping is TC-SVC-001–003. TC-SVC-004 has an implementation/label in the tree, but is not part of the confirmed coverage mapping. |
 | `TC-MTU` | `mtu` | TC-MTU-003 has both the suite label and `mtu-controlplane`. |
-| `TC-RES` | `resiliency` | TC-RES-013 cordons and drains one management DPU host worker and verifies recovery. Select it with `resiliency-worker-cordon-drain`. |
+| `TC-RES` | `resiliency` | Select the management DPU worker drain with `resiliency-worker-cordon-drain` (TC-RES-013) or the management control-plane drain with `resiliency-control-plane-cordon-drain` (TC-RES-017). |
 | `TC-LOG` | `dpfctl`, `AfterSuite`, and Prow post steps | Includes local diagnostics and CI artifact collection. |
 | `TC-NET` | Prow network-tests job | Current generated commands are platform-specific (`network-doca4`/`network-doca8`). |
 | `TC-CONF` | Prow conformance job | TC-CONF-001 is selected with the platform-specific conformance job. |

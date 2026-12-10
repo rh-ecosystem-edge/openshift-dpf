@@ -66,6 +66,9 @@ Map the requested scenario to explicit preconditions, mutation, rollout verifica
 
 Make the Ginkgo narrative self-explanatory. Every `Describe`, `Context`, `It`, and `By` must state the action being performed and the behavior being proven, so a reviewer or new contributor can follow the scenario without reverse-engineering the implementation.
 
+- Start each new E2E scenario file with a short Go comment that includes `Topic:` and `Description:`. State the behavior under test and the expected outcome. Add a `Prerequisites:` line when the scenario needs specific cluster health or topology.
+- Add a two-sentence Go doc comment above every named function or method you add or change. Start with the function name and explain what it does. Use the second sentence for the return value and error, or for what the function asserts or changes when it has no return value.
+
 For a test that changes shared cluster configuration, use an ordered Ginkgo container with this lifecycle:
 
 1. In `BeforeAll`, use the existing topology/preflight helper when it covers the required DPU topology; add a direct topology skip only when no called helper covers that condition. Run independent, test-specific configuration skips first.
@@ -82,7 +85,8 @@ Make `AfterAll` idempotent: return if the original state was never captured or t
 ## Place code correctly
 
 - Use `mgmtClient` for DPF custom resources and `hostedClient` for hosted-cluster workloads.
-- Put generic listing, UID tracking, pod readiness, and polling support in `test/e2e/helpers.go`.
+- Put generic Kubernetes operations in `test/utils/` by resource, such as node cordon and drain in `node.go`.
+- Put E2E workload and pod assertions shared by multiple cases in `test/e2e/helpers.go`. Keep single-case checks with their scenario.
 - Keep service-specific parsing, patching, and expected-value assertions beside the test that owns them.
 - Prefer existing suite helpers such as `isReady`, `waitForClusterHealth`, and `waitForOVNKPodsReady`.
 - Use resource labels and UIDs to identify generated DPUService revisions; object names alone do not prove a rollout.
