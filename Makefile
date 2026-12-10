@@ -82,7 +82,7 @@ all-zt: validate-environment
 # then validates the tenant env surface so a bad ZT_TENANT_* value fails before
 # the cluster work, and the last line deploys the tenant. Both are no-ops unless
 # the flag is true; the decision lives in scripts/zt-tenant-cluster.sh.
-ZT_ALL_STEPS := validate-zt-tenant-config validate-zt-mode verify-files check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig _poweron-workers reset-dpu-privilege-controls deploy-dpf prepare-dpu-files deploy-dpu-services
+ZT_ALL_STEPS := validate-zt-tenant-config validate-zt-mode verify-files check-cluster create-vms prepare-manifests cluster-install update-etc-hosts kubeconfig _poweron-workers reset-dpu-privilege-controls deploy-dpf prepare-dpu-files deploy-dpu-services deploy-observability
 
 .NOTPARALLEL: _all-zt
 .PHONY: _all-zt
