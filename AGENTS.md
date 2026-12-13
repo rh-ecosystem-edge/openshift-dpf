@@ -2,6 +2,10 @@
 
 This file provides guidance to AI tools when working with code in this repository.
 
+## Opening Pull Requests
+
+Before opening any PR (including drafts), fill in the [PR template](.github/pull_request_template.md). The PR body must explain why the change was needed and what changed in plain language. A reviewer should understand the change without opening the diff or the linked issue. One sentence can be enough for a small change; for a workflow change, include a short before/after or a concrete example.
+
 ## What This Repo Is
 
 Automation framework for deploying NVIDIA DPF (DPU Platform Framework) on Red Hat OpenShift clusters with BlueField-3 DPUs. It is primarily shell scripts and YAML manifests, with a Go/Ginkgo E2E suite under `test/e2e/`. The entry point is `make all`, which orchestrates the full lifecycle: cluster creation via Red Hat Assisted Installer, DPF operator deployment, DPU networking setup (OVN-Kubernetes), and worker node provisioning via Bare Metal Operator/Redfish.
