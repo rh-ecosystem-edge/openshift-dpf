@@ -1,5 +1,5 @@
 ## Summary
-<!-- Brief description of the changes -->
+<!-- Explain why the change was needed and what changed in plain language. For workflow changes, include a short before/after or a concrete example. The summary should make sense without opening the diff or the linked issue. -->
 
 ## Test plan
 <!-- How were these changes tested? -->
