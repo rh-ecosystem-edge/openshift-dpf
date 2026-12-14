@@ -358,6 +358,29 @@ if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
     HYPERSHIFT_INSTALL_METHOD="${HYPERSHIFT_INSTALL_METHOD:-mce}"
     export HYPERSHIFT_INSTALL_METHOD
 
+    # Compatibility defaults for .env files generated before SNAP support.
+    # The chart version is deliberately independent of DPF_VERSION: DPF_VERSION
+    # tracks the operator image (often a development tag) while the SNAP chart
+    # is published on its own schedule, so pin a published chart version here.
+    SNAP_ENABLED=${SNAP_ENABLED:-false}
+    SNAP_HELM_REPO_URL=${SNAP_HELM_REPO_URL:-https://helm.ngc.nvidia.com/nvidia/doca}
+    SNAP_HELM_CHART_VERSION=${SNAP_HELM_CHART_VERSION:-v30.0.0}
+    SNAP_NGC_IMAGE_URL=${SNAP_NGC_IMAGE_URL:-nvcr.io/nvidia/doca/doca_vfs}
+    SNAP_IMAGE_TAG=${SNAP_IMAGE_TAG:-1.7.0-doca3.4.0}
+    SNAP_NFS_CSI_CHART_REPO=${SNAP_NFS_CSI_CHART_REPO:-oci://ghcr.io/mellanox/dpf-storage-vendors-charts}
+    SNAP_NFS_CSI_CHART_VERSION=${SNAP_NFS_CSI_CHART_VERSION:-v0.2.0}
+    SNAP_NFS_CSI_SECRET_NAME=${SNAP_NFS_CSI_SECRET_NAME:-nfs-csi-controller-dpu-cluster-credentials}
+    SNAP_DPU_CLUSTER_NAME=${SNAP_DPU_CLUSTER_NAME:-${HOSTED_CLUSTER_NAME:-doca}}
+    SNAP_DPU_CLUSTER_NAMESPACE=${SNAP_DPU_CLUSTER_NAMESPACE:-dpf-operator-system}
+    OVS_HUGEPAGES_2MI=${OVS_HUGEPAGES_2MI:-250}
+    SNAP_HUGEPAGES_2MI=${SNAP_HUGEPAGES_2MI:-2048}
+    DPU_HUGEPAGES_2MI=${DPU_HUGEPAGES_2MI:-$(( OVS_HUGEPAGES_2MI + SNAP_HUGEPAGES_2MI + 518 ))}
+    export SNAP_ENABLED SNAP_HELM_REPO_URL SNAP_HELM_CHART_VERSION \
+        SNAP_NGC_IMAGE_URL SNAP_IMAGE_TAG SNAP_NFS_CSI_CHART_REPO \
+        SNAP_NFS_CSI_CHART_VERSION SNAP_NFS_CSI_SECRET_NAME \
+        SNAP_DPU_CLUSTER_NAME SNAP_DPU_CLUSTER_NAMESPACE \
+        OVS_HUGEPAGES_2MI SNAP_HUGEPAGES_2MI DPU_HUGEPAGES_2MI
+
     if [ "${DPF_DEPLOYMENT_MODE}" = "zero-trust" ]; then
         if [ "${VM_COUNT}" -eq 1 ]; then
             HYPERSHIFT_API_IP=""

@@ -24,6 +24,7 @@ This automation handles the complete deployment lifecycle:
 | **[Troubleshooting](troubleshooting.md)** | Common issues and solutions | When things go wrong |
 | **[Advanced Topics](advanced-topics.md)** | Performance tuning and customization | Power users |
 | **[External storage requirements](external-storage-requirements.md)** | SKIP_DEPLOY_STORAGE, LVM/ODF vs your own StorageClass | Using external or mock storage |
+| **[Zero Trust SNAP storage](zero-trust-snap.md)** | Optional VirtioFS-over-NFS SNAP stack | Enabling SNAP storage in Zero Trust |
 
 ## Supported Deployment Types
 

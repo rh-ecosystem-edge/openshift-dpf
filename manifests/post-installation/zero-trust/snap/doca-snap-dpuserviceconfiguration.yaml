@@ -1,0 +1,22 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceConfiguration
+metadata:
+  name: doca-snap
+  namespace: dpf-operator-system
+spec:
+  deploymentServiceName: doca-snap
+  serviceConfiguration:
+    helmChart:
+      values:
+        dpu:
+          docaSnap:
+            enabled: true
+            env:
+              XLIO_ENABLED: "0"
+            image:
+              repository: "<SNAP_NGC_IMAGE_URL>"
+              tag: "<SNAP_IMAGE_TAG>"
+  interfaces:
+    - name: app_sf
+      network: mybrsfc-storage

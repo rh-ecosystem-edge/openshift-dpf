@@ -21,6 +21,7 @@ spec:
     hbn:
       serviceTemplate: hbn
       serviceConfiguration: hbn
+# <SNAP_SERVICES>
   serviceChains:
     switches:
       - serviceMTU: <NODES_MTU>
@@ -47,3 +48,4 @@ spec:
           - service:
               interface: pf0hpf_if
               name: hbn
+# <SNAP_SERVICE_CHAINS>

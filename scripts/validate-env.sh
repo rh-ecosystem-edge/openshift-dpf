@@ -197,6 +197,22 @@ _ipv4_to_integer() {
     printf '%u\n' "$(( (10#${first} * 16777216) + (10#${second} * 65536) + (10#${third} * 256) + 10#${fourth} ))"
 }
 
+# Returns 0 when the IPv4 address falls inside the CIDR.
+_ipv4_in_cidr() {
+    local ip="$1" cidr="$2"
+    local prefix ip_value network_value mask
+
+    is_valid_ipv4_cidr "${cidr}" || return 1
+    prefix="${cidr##*/}"
+    ip_value=$(_ipv4_to_integer "${ip}") || return 1
+    network_value=$(_ipv4_to_integer "${cidr%/*}") || return 1
+
+    [ "$((10#${prefix}))" -eq 0 ] && return 0
+
+    mask=$(( (0xFFFFFFFF << (32 - 10#${prefix})) & 0xFFFFFFFF ))
+    [ "$(( ip_value & mask ))" -eq "$(( network_value & mask ))" ]
+}
+
 validate_worker_power_on_delay() {
     if ! [[ "${WORKER_POWER_ON_DELAY}" =~ ^[0-9]+$ ]]; then
         echo "ERROR: WORKER_POWER_ON_DELAY must be a non-negative integer" >&2
@@ -214,6 +230,73 @@ validate_zero_trust_redfish_configuration() {
 
     validate_worker_power_on_delay || return 1
     validate_zero_trust_dpu_inventory || return 1
+}
+
+# Validates the optional SNAP storage stack (Zero Trust only).
+validate_snap_configuration() {
+    if [ "${SNAP_ENABLED:-false}" != "true" ]; then
+        return 0
+    fi
+    if [ "${DPF_DEPLOYMENT_MODE:-host-trusted}" != "zero-trust" ]; then
+        echo "ERROR: SNAP_ENABLED=true requires DPF_DEPLOYMENT_MODE=zero-trust" >&2
+        return 1
+    fi
+
+    local variable
+    for variable in \
+        SNAP_NFS_SERVER_IP \
+        SNAP_NFS_EXPORT \
+        SNAP_STORAGE_SUBNET \
+        SNAP_STORAGE_GATEWAY; do
+        if [ -z "${!variable:-}" ]; then
+            echo "ERROR: SNAP_ENABLED=true requires ${variable}" >&2
+            return 1
+        fi
+    done
+
+    if ! is_valid_ipv4_cidr "${SNAP_STORAGE_SUBNET}"; then
+        echo "ERROR: SNAP_STORAGE_SUBNET must be an IPv4 CIDR (got '${SNAP_STORAGE_SUBNET}')" >&2
+        return 1
+    fi
+    if ! _ipv4_to_integer "${SNAP_NFS_SERVER_IP}" >/dev/null; then
+        echo "ERROR: SNAP_NFS_SERVER_IP must be an IPv4 address (got '${SNAP_NFS_SERVER_IP}')" >&2
+        return 1
+    fi
+    if ! _ipv4_in_cidr "${SNAP_STORAGE_GATEWAY}" "${SNAP_STORAGE_SUBNET}"; then
+        echo "ERROR: SNAP_STORAGE_GATEWAY (${SNAP_STORAGE_GATEWAY}) must be an IPv4 address inside SNAP_STORAGE_SUBNET (${SNAP_STORAGE_SUBNET})" >&2
+        return 1
+    fi
+
+    for variable in \
+        OVS_HUGEPAGES_2MI \
+        SNAP_HUGEPAGES_2MI \
+        DPU_HUGEPAGES_2MI; do
+        if ! [[ "${!variable:-}" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: ${variable} must be a non-negative integer (got '${!variable:-}')" >&2
+            return 1
+        fi
+    done
+
+    # OVS_HUGEPAGES_2MI describes the reservation; it does not set it. The HCP
+    # provisioner operator reserves spec.ovsHugepagesAmount pages (250 by
+    # default) out of the flavor's pool. A lower value here would let
+    # DPU_HUGEPAGES_2MI be sized for the SNAP pod alone and leave doca-snap
+    # Pending, so enforce at least the operator's default reservation.
+    local ovs_reservation_floor=250
+    if [ "${OVS_HUGEPAGES_2MI}" -lt "${ovs_reservation_floor}" ]; then
+        echo "ERROR: OVS_HUGEPAGES_2MI (${OVS_HUGEPAGES_2MI}) must be at least ${ovs_reservation_floor} pages: the HCP provisioner reserves spec.ovsHugepagesAmount (default 250) for OVS" >&2
+        return 1
+    fi
+
+    # The DPUFlavor total must cover the pages the HCP operator reserves for OVS
+    # plus the pages the doca-snap pod requests, or SNAP stays Pending.
+    local minimum_hugepages=$(( OVS_HUGEPAGES_2MI + SNAP_HUGEPAGES_2MI ))
+    if [ "${DPU_HUGEPAGES_2MI:-0}" -lt "${minimum_hugepages}" ]; then
+        echo "ERROR: DPU_HUGEPAGES_2MI (${DPU_HUGEPAGES_2MI}) must be >= OVS_HUGEPAGES_2MI + SNAP_HUGEPAGES_2MI (${minimum_hugepages})" >&2
+        return 1
+    fi
+
+    echo "OK  SNAP storage configuration validation passed"
 }
 
 validate_zero_trust_mode() {
@@ -247,6 +330,8 @@ validate_zero_trust_mode() {
         return 1
     fi
 
+    validate_snap_configuration || return 1
+
     echo "OK  Zero Trust mode validation passed"
 }
 
@@ -255,6 +340,8 @@ validate_host_trusted_mode() {
         echo "ERROR: make all requires DPF_DEPLOYMENT_MODE=host-trusted; use make all-zt for Zero Trust" >&2
         return 1
     fi
+
+    validate_snap_configuration || return 1
 
     echo "OK  Host-trusted mode validation passed"
 }

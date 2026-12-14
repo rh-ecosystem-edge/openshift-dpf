@@ -1,0 +1,12 @@
+snap-node-driver:
+  serviceTemplate: snap-node-driver
+  serviceConfiguration: snap-node-driver
+doca-snap:
+  serviceTemplate: doca-snap
+  serviceConfiguration: doca-snap
+fs-storage-dpu-plugin:
+  serviceTemplate: fs-storage-dpu-plugin
+  serviceConfiguration: fs-storage-dpu-plugin
+nfs-csi-controller-dpu:
+  serviceTemplate: nfs-csi-controller-dpu
+  serviceConfiguration: nfs-csi-controller-dpu

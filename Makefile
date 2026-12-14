@@ -22,6 +22,7 @@ CUSTOM_POSTINSTALL_RUNNER := scripts/custom-postinstall-script.sh
 VERIFY_SCRIPT := scripts/verify.sh
 ENV_SCRIPT := scripts/env.sh
 ENV_VALIDATION_SCRIPT := scripts/validate-env.sh
+SNAP_SCRIPT := scripts/enable-snap.sh
 
 # Sanity tests script:
 SANITY_CHECKS_SCRIPT := scripts/dpf-sanity-checks.sh
@@ -356,6 +357,18 @@ enable-kata:
 .PHONY: enable-argus
 enable-argus:
 	@scripts/enable-argus.sh enable
+
+.PHONY: enable-snap
+enable-snap:
+	@$(SNAP_SCRIPT) enable
+
+.PHONY: disable-snap
+disable-snap:
+	@$(SNAP_SCRIPT) disable
+
+.PHONY: verify-snap
+verify-snap:
+	@$(SNAP_SCRIPT) verify
 
 .PHONY: deploy-kata-test
 deploy-kata-test:
@@ -808,6 +821,9 @@ help:
 	@echo "  scale-in-zt-dpus - Remove one host's Zero Trust DPUNode and DPUs (usage: make scale-in-zt-dpus DPU_NODE=dpu-node-worker-<N>)"
 	@echo "  enable-kata       - OSC (inert KataConfig) + kata-coldplug on worker-dpu (also last make all step when KATA_ENABLED=true)"
 	@echo "  enable-argus      - Install the DOCA Argus DPU service (requires ARGUS_ENABLED=true)"
+	@echo "  enable-snap       - Enable DOCA SNAP storage on Zero Trust (requires SNAP_ENABLED=true; reprovisions the DPU if the flavor predates SNAP)"
+	@echo "  disable-snap      - Remove the SNAP host-side controllers (keeps the DPU-side SNAP CRs)"
+	@echo "  verify-snap       - Verify the SNAP storage stack only"
 	@echo "  deploy-kata-test  - Deploy kata-dpu-test Deployment (KATA_TEST_REPLICAS, default 1)"
 	@echo "  cleanup-kata-vfs  - Rebind stale vfio-pci VFs to mlx5_core on worker-dpu (FORCE=true to skip running-pod check)"
 	@echo "  configure-flannel - Deploy flannel IPAM controller for automatic podCIDR assignment"

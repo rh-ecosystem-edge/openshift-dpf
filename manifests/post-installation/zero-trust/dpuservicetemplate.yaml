@@ -16,7 +16,7 @@ spec:
         tag: "<HBN_IMAGE_TAG>"
       resources:
         memory: 6Gi
-        nvidia.com/bf_sf: 3
+        nvidia.com/bf_sf: <HBN_BF_SF>
 ---
 apiVersion: svc.dpu.nvidia.com/v1alpha1
 kind: DPUServiceConfiguration
@@ -78,6 +78,7 @@ spec:
                     type: swp
                     link:
                       mtu: 9000
+                  # <SNAP_HBN_INTERFACE>
                   pf0hpf_if:
                     bridge:
                       domain:
@@ -197,3 +198,4 @@ spec:
     network: mybrhbn
   - name: pf0hpf_if
     network: mybrhbn
+# <SNAP_HBN_NETWORK_INTERFACE>
