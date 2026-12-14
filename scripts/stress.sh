@@ -181,9 +181,21 @@ ensure_thanos_nodeport() {
         hosted_oc apply -f "${STRESS_PROFILES_DIR}/thanos-querier-nodeport.yaml"
     fi
 
-    local nodeport
-    nodeport=$(hosted_oc get svc thanos-querier-nodeport -n openshift-monitoring \
-        -o jsonpath='{.spec.ports[0].nodePort}')
+    local nodeport=""
+    local attempts=0
+    while [[ -z "${nodeport}" || "${nodeport}" == "null" ]]; do
+        nodeport=$(hosted_oc get svc thanos-querier-nodeport -n openshift-monitoring \
+            -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null) || true
+        if [[ -z "${nodeport}" || "${nodeport}" == "null" ]]; then
+            attempts=$((attempts + 1))
+            if [[ ${attempts} -ge 12 ]]; then
+                log "ERROR" "NodePort not assigned after ${attempts} attempts" >&2
+                return 1
+            fi
+            log "INFO" "Waiting for NodePort assignment (attempt ${attempts}/12)..." >&2
+            sleep 5
+        fi
+    done
     log "INFO" "Thanos querier NodePort: ${nodeport}" >&2
     echo "${nodeport}"
 }
