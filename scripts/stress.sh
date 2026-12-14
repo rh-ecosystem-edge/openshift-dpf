@@ -181,10 +181,41 @@ ensure_thanos_nodeport() {
         hosted_oc apply -f "${STRESS_PROFILES_DIR}/thanos-querier-nodeport.yaml"
     fi
 
-    local nodeport
-    nodeport=$(hosted_oc get svc thanos-querier-nodeport -n openshift-monitoring \
-        -o jsonpath='{.spec.ports[0].nodePort}')
+    local nodeport=""
+    local attempts=0
+    while [[ -z "${nodeport}" || "${nodeport}" == "null" ]]; do
+        nodeport=$(hosted_oc get svc thanos-querier-nodeport -n openshift-monitoring \
+            -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null) || true
+        if [[ -z "${nodeport}" || "${nodeport}" == "null" ]]; then
+            attempts=$((attempts + 1))
+            if [[ ${attempts} -ge 12 ]]; then
+                log "ERROR" "NodePort not assigned after ${attempts} attempts" >&2
+                return 1
+            fi
+            log "INFO" "Waiting for NodePort assignment (attempt ${attempts}/12)..." >&2
+            sleep 5
+        fi
+    done
     log "INFO" "Thanos querier NodePort: ${nodeport}" >&2
+
+    log "INFO" "Waiting for thanos-querier-nodeport endpoints to be ready" >&2
+    local ready=""
+    attempts=0
+    while [[ -z "${ready}" ]]; do
+        ready=$(hosted_oc get endpoints thanos-querier-nodeport -n openshift-monitoring \
+            -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null) || true
+        if [[ -z "${ready}" ]]; then
+            attempts=$((attempts + 1))
+            if [[ ${attempts} -ge 24 ]]; then
+                log "ERROR" "Thanos querier endpoints not ready after ${attempts} attempts" >&2
+                return 1
+            fi
+            log "INFO" "Waiting for ready endpoints (attempt ${attempts}/24)..." >&2
+            sleep 5
+        fi
+    done
+    log "INFO" "Thanos querier endpoint ready (${ready})" >&2
+
     echo "${nodeport}"
 }
 
