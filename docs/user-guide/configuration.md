@@ -106,6 +106,29 @@ DPU_HOST_CIDR=10.6.130.0/24          # DPU host network
 VTEP_CIDR=10.6.150.0/27              # OVN-Kubernetes VTEPs on the high-speed fabric
 ```
 
+### DPF Installer Integration
+
+Set `DPF_INSTALLER_ENABLED=true` to deploy DPF through the external
+[dpf-installer](https://github.com/gokhancetinkaya/dpf-installer) instead of
+this repo's own scripts. See
+[Deploying DPF with dpf-installer](../README.md#deploying-dpf-with-dpf-installer)
+in the README for the full workflow.
+
+```bash
+DPF_INSTALLER_ENABLED=true                       # hand DPF deployment to dpf-installer
+DPF_INSTALLER_REPO=https://github.com/gokhancetinkaya/dpf-installer.git
+DPF_INSTALLER_REF=main                           # pin a tag or commit for reproducibility
+# DPF_INSTALLER_PATH=/path/to/dpf-installer     # use a local checkout instead of cloning
+# DPF_INSTALLER_EXTRA_ENV=/path/to/extras.env   # extra KEY=VALUE lines appended to its .env
+```
+
+`DPF_INSTALLER_EXTRA_ENV` is where variables with no counterpart in this repo
+go: DPU serials (`DPU<n>_SERIAL`) when the DPU BMCs are not reachable over
+Redfish at generation time, hosted-cluster tuning (`HOSTED_CLUSTER_NAME`,
+`HOSTED_OPENSHIFT_VERSION`, ...), DPF/BFB bundle overrides, and
+`ZT_AUTO_POWER_CYCLE`. Lines are appended last, so they override every mapped
+value.
+
 ## Worker Provisioning
 
 ### Worker Node Configuration
