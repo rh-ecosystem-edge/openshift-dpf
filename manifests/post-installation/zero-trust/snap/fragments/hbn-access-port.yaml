@@ -1,0 +1,5 @@
+snap_if:
+  bridge:
+    domain:
+      br_default:
+        access: {{ config.vlan1 }}

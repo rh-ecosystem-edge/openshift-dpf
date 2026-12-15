@@ -20,6 +20,7 @@ spec:
         ALLOW_SHARED_RQ="no"
         IPSEC_FULL_OFFLOAD="no"
         ENABLE_ESWITCH_MULTIPORT="yes"
+        # <SNAP_BF_CONF_EXTRA>
     - operation: override
       path: /etc/mellanox/mlnx-ovs.conf
       permissions: "0644"
@@ -40,7 +41,7 @@ spec:
       - iommu.passthrough=1
       - cgroup_no_v1=net_prio,net_cls
       - hugepagesz=2048kB
-      - hugepages=250
+      - hugepages=<DPU_HUGEPAGES_2MI>
   nvconfig:
     - device: "*"
       parameters:
@@ -58,6 +59,7 @@ spec:
         - LAG_RESOURCE_ALLOCATION=1
         - LINK_TYPE_P1=ETH
         - LINK_TYPE_P2=ETH
+# <SNAP_NVCONFIG_PARAMS>
   ovs:
     rawConfigScript: |
       _ovs-vsctl() {

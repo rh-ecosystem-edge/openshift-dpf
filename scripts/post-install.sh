@@ -9,6 +9,7 @@ set -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/utils.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/cluster.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
 
 # Configuration (POST_INSTALL_* paths and NUM_VFS validated in env.sh)
 GENERATED_DIR=${GENERATED_DIR:-"$MANIFESTS_DIR/generated"}
@@ -17,6 +18,7 @@ GENERATED_ZT_SERVICE_DIR="${GENERATED_DIR}/zero-trust-services"
 OBSERVABILITY_DIR="${MANIFESTS_DIR}/observability"
 
 source "$(dirname "${BASH_SOURCE[0]}")/enable-argus.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/enable-snap.sh"
 
 # BFB Configuration with defaults
 BFB_URL=${BFB_URL:-"http://10.8.2.236/bfb/rhcos_4.19.0-ec.4_installer_2025-04-23_07-48-42.bfb"}
@@ -45,10 +47,30 @@ HOST_TRUSTED_SPECIAL_FILES=(
 function prepare_zero_trust_provisioning_manifests() {
     log [INFO] "Preparing Zero Trust DPUFlavor, BFB, and DPUDeployment manifests..."
 
+    # SNAP needs a larger hugepages pool and firmware emulation for hot-plugged
+    # VirtioFS functions. Keep the non-SNAP flavor unchanged at 250 pages. The
+    # SNAP fragments live in manifests/post-installation/zero-trust/snap/fragments.
+    local dpu_hugepages=250
+    local snap_nvconfig_params=""
+    local snap_bf_conf_extra=""
+    local snap_services=""
+    local snap_service_chains=""
+    if snap_enabled; then
+        snap_provisioning_fragments || return 1
+        dpu_hugepages="${SNAP_DPU_HUGEPAGES}"
+        snap_nvconfig_params="${SNAP_NVCONFIG_PARAMS}"
+        snap_bf_conf_extra="${SNAP_BF_CONF_EXTRA}"
+        snap_services="${SNAP_SERVICES}"
+        snap_service_chains="${SNAP_SERVICE_CHAINS}"
+    fi
+
     update_file_multi_replace \
         "${ZERO_TRUST_POST_INSTALL_DIR}/dpuflavor.yaml" \
         "${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml" \
-        "<NUM_VFS>" "${NUM_VFS}"
+        "<NUM_VFS>" "${NUM_VFS}" \
+        "<DPU_HUGEPAGES_2MI>" "${dpu_hugepages}" \
+        "# <SNAP_NVCONFIG_PARAMS>" "${snap_nvconfig_params}" \
+        "        # <SNAP_BF_CONF_EXTRA>" "${snap_bf_conf_extra}"
 
     resolve_bfb_versions || return 1
     update_file_multi_replace \
@@ -63,7 +85,9 @@ function prepare_zero_trust_provisioning_manifests() {
     update_file_multi_replace \
         "${ZERO_TRUST_POST_INSTALL_DIR}/dpudeployment.yaml" \
         "${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml" \
-        "<NODES_MTU>" "${NODES_MTU}"
+        "<NODES_MTU>" "${NODES_MTU}" \
+        "# <SNAP_SERVICES>" "${snap_services}" \
+        "# <SNAP_SERVICE_CHAINS>" "${snap_service_chains}"
 
     log [INFO] "Zero Trust provisioning manifests prepared successfully"
 }
@@ -115,6 +139,24 @@ function prepare_zero_trust_service_manifests() {
     local hbn_helm_chart_version="${HBN_HELM_CHART_VERSION:-3.4.0}"
     local hbn_image_repo="${HBN_IMAGE_REPO:-nvcr.io/nvidia/doca/doca_hbn}"
     local hbn_image_tag="${HBN_IMAGE_TAG:-3.4.0-doca3.4.0}"
+    # HBN attaches one mybrhbn interface per physical port plus one per DPU
+    # service access port (snap_if today), and each interface consumes an SF.
+    # Reserve 8: room for additional access ports without another template
+    # change, while staying safe during an HBN update. The DPU flavor publishes
+    # 20 SFs; a rolling update briefly runs two HBN pods (8 + 8) alongside the
+    # single-SF storage services, so 10 + 10 + 2 would exceed the budget and
+    # leave the new pod Pending forever.
+    local hbn_bf_sf=8
+
+
+    # SNAP attaches through an HBN access port (snap_if) in br_default, following
+    # the upstream Zero Trust HBN+SNAP scenario. Added only when SNAP is enabled.
+    local snap_hbn_interface=""
+    local snap_hbn_network_interface=""
+    if snap_enabled; then
+        snap_hbn_interface=$(snap_fragment hbn-access-port.yaml 18) || return 1
+        snap_hbn_network_interface=$(snap_fragment hbn-network-interface.yaml 2) || return 1
+    fi
 
     update_file_multi_replace \
         "${ZERO_TRUST_POST_INSTALL_DIR}/dpuservicetemplate.yaml" \
@@ -123,7 +165,10 @@ function prepare_zero_trust_service_manifests() {
         "<HBN_HELM_CHART_VERSION>" "${hbn_helm_chart_version}" \
         "<HBN_IMAGE_REPO>" "${hbn_image_repo}" \
         "<HBN_IMAGE_TAG>" "${hbn_image_tag}" \
-        "<DPU_VALUES>" "${dpu_values}"
+        "<HBN_BF_SF>" "${hbn_bf_sf}" \
+        "<DPU_VALUES>" "${dpu_values}" \
+        "                  # <SNAP_HBN_INTERFACE>" "${snap_hbn_interface}" \
+        "# <SNAP_HBN_NETWORK_INTERFACE>" "${snap_hbn_network_interface}"
 
     local manifest
     for manifest in \
@@ -138,6 +183,10 @@ function prepare_zero_trust_service_manifests() {
     update_file_multi_replace \
         "${COMMON_POST_INSTALL_DIR}/dpu-services-scc.yaml" \
         "${GENERATED_ZT_SERVICE_DIR}/dpu-services-scc.yaml"
+
+    if snap_enabled; then
+        snap_prepare_service_manifests || return 1
+    fi
 
     log [INFO] "Zero Trust DPU service manifests prepared successfully"
 }
@@ -196,6 +245,22 @@ function apply_zero_trust_provisioning_manifests() {
             return 1
         fi
     done
+
+    # DPUFlavor spec is immutable in released DPF versions. Detect a stale
+    # flavor (for example, enabling SNAP on an existing cluster) before
+    # apply_manifest fails with an opaque CEL immutability error.
+    if oc get dpuflavors.provisioning.dpu.nvidia.com flavor-zt -n dpf-operator-system &>/dev/null; then
+        local flavor_dry_run
+        if ! flavor_dry_run=$(oc apply --dry-run=server -f "${flavor_manifest}" 2>&1); then
+            if grep -qi "immutable" <<< "${flavor_dry_run}"; then
+                log [ERROR] "The deployed Zero Trust DPUFlavor differs from the generated one, and DPUFlavor specs are immutable."
+                log [ERROR] "Run 'make redeploy-dpu' to delete and re-create the DPUFlavor and reprovision the DPUs."
+            else
+                log [ERROR] "Zero Trust DPUFlavor server-side validation failed: ${flavor_dry_run}"
+            fi
+            return 1
+        fi
+    fi
 
     log [INFO] "Applying Zero Trust DPUFlavor..."
     retry 5 30 apply_manifest "${flavor_manifest}" true
@@ -317,12 +382,22 @@ function apply_zero_trust_service_manifests() {
 
     get_kubeconfig
 
+    if snap_enabled; then
+        snap_apply_host_stack || return 1
+    fi
+
     local manifests=(
         "${GENERATED_ZT_SERVICE_DIR}/dpuservicetemplate-zero-trust.yaml"
         "${GENERATED_ZT_SERVICE_DIR}/dpuserviceinterface-zero-trust.yaml"
         "${GENERATED_ZT_SERVICE_DIR}/dpuservicenad-zero-trust.yaml"
         "${GENERATED_ZT_SERVICE_DIR}/dpuserviceipam-zero-trust.yaml"
     )
+    if snap_enabled; then
+        local snap_manifest
+        while IFS= read -r snap_manifest; do
+            manifests+=("${snap_manifest}")
+        done < <(snap_service_manifests)
+    fi
     local manifest
     for manifest in "${manifests[@]}"; do
         if [ ! -f "${manifest}" ]; then
@@ -818,6 +893,13 @@ function undeploy_dpu_services() {
     log "INFO" "Removing DPU services..."
 
     get_kubeconfig
+
+    # The SNAP host-side resources are Helm-owned, so the `oc delete -f` passes
+    # below leave them behind, and the controllers would keep reconciling against
+    # deleted CRs.
+    if snap_enabled && command -v helm >/dev/null 2>&1; then
+        snap_undeploy_host_stack || log "WARN" "Failed to remove the SNAP host-side controllers"
+    fi
 
     # Delete ZT-specific resources if the directory exists
     if [ -d "${GENERATED_ZT_SERVICE_DIR}" ]; then

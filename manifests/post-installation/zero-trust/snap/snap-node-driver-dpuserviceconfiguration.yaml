@@ -1,0 +1,20 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceConfiguration
+metadata:
+  name: snap-node-driver
+  namespace: dpf-operator-system
+spec:
+  deploymentServiceName: snap-node-driver
+  serviceConfiguration:
+    helmChart:
+      values:
+        dpu:
+          deployCrds: true
+          snapNodeDriver:
+            enabled: true
+            # The nvidia-fs plugin socket is labeled container_var_lib_t on
+            # OpenShift; a privileged container (spc_t) is needed to connect.
+            securityContext:
+              runAsUser: 0
+              privileged: true

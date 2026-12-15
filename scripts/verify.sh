@@ -23,6 +23,7 @@ set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/env.sh"
 source "${SCRIPT_DIR}/utils.sh"
+source "${SCRIPT_DIR}/enable-snap.sh"
 
 VERIFY_MAX_RETRIES="${VERIFY_MAX_RETRIES:-60}"
 VERIFY_SLEEP_SECONDS="${VERIFY_SLEEP_SECONDS:-30}"
@@ -42,6 +43,7 @@ VERIFY_DEPLOYMENT_STEPS=(
 VERIFY_ZT_DEPLOYMENT_STEPS=(
     verify_zt_dpus
     verify_zt_dpudeployment
+    snap_verify_storage
     verify_hosted_cluster_stable
 )
 VERIFY_FAILED_STEPS=()

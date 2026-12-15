@@ -1,0 +1,17 @@
+host:
+  snapHostController:
+    enabled: true
+    config:
+      # Namespace in the DPU cluster where the controller creates Volume and
+      # VolumeAttachment objects.
+      targetNamespace: dpf-operator-system
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/master
+                  operator: Exists
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists

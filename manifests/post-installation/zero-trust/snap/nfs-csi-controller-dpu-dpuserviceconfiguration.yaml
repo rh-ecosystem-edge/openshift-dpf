@@ -1,0 +1,24 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceConfiguration
+metadata:
+  name: nfs-csi-controller-dpu
+  namespace: dpf-operator-system
+spec:
+  deploymentServiceName: nfs-csi-controller-dpu
+  upgradePolicy:
+    applyNodeEffect: false
+  serviceConfiguration:
+    helmChart:
+      values:
+        dpu:
+          enabled: true
+          storageClasses:
+            # StorageClass consumed by the DPUStorageVendor below.
+            - name: nfs-csi
+              parameters:
+                server: "<SNAP_NFS_SERVER_IP>"
+                share: "<SNAP_NFS_EXPORT>"
+          rbacRoles:
+            nfsCsiController:
+              serviceAccount: nfs-csi-controller-sa

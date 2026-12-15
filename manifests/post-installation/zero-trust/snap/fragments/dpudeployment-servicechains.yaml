@@ -1,0 +1,17 @@
+- serviceMTU: ${NODES_MTU}
+  ports:
+    - service:
+        name: doca-snap
+        interface: app_sf
+        ipam:
+          matchLabels:
+            svc.dpu.nvidia.com/pool: storage-pool
+    - service:
+        name: fs-storage-dpu-plugin
+        interface: app_sf
+        ipam:
+          matchLabels:
+            svc.dpu.nvidia.com/pool: storage-pool
+    - service:
+        name: hbn
+        interface: snap_if
