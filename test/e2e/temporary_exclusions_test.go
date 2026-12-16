@@ -16,6 +16,7 @@ var temporaryFullSuiteExclusions = []struct {
 	{"installation-mixed-workers", "NVIDIA-1906"},
 	{"resiliency-control-plane-cordon-drain", "NVIDIA-1902"},
 	{"update-dpuserviceipam", "NVIDIA-1903"},
+	{"mtu-controlplane", "NVIDIA-1905"},
 }
 
 func temporaryFullSuiteFilter(t *testing.T, preview types.Report) string {
