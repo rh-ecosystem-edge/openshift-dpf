@@ -51,7 +51,15 @@ func init() {
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	ctrl.SetLogger(GinkgoLogr)
-	RunSpecs(t, "DPF E2E Suite")
+	const description = "DPF E2E Suite"
+	config, _ := GinkgoConfiguration()
+	if config.LabelFilter == "" && config.SemVerFilter == "" && len(config.FocusStrings) == 0 && len(config.FocusFiles) == 0 {
+		config.LabelFilter = temporaryFullSuiteFilter(t, PreviewSpecs(description, config))
+		if config.LabelFilter != "" {
+			config.FailOnEmpty = true
+		}
+	}
+	RunSpecs(t, description, config)
 }
 
 var _ = BeforeSuite(func() {
