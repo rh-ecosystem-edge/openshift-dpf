@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
-	"reflect"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -12,7 +11,6 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 	nvipamv1 "github.com/nvidia/doca-platform/third_party/api/nvipam/api/v1alpha1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -73,7 +71,7 @@ func validateCIDRPoolGateways(pool *nvipamv1.CIDRPool, gatewayIndex int32) error
 var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 	Label("dpuservice", "update-dpuserviceipam"), Ordered, func() {
 		var (
-			originalIPAMSpec      dpuservicev1.DPUServiceIPAMSpec
+			originalNetworkConfig ipamNetworkConfig
 			originalCIDRPool      *nvipamv1.CIDRPool
 			originalHBNPods       map[string]HBNPodInfo
 			targetDPU             provisioningv1.DPU
@@ -92,17 +90,17 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 				return
 			}
 
-			current := &dpuservicev1.DPUServiceIPAM{}
-			Expect(mgmtClient.Get(ctx, client.ObjectKey{
-				Namespace: cfg.DPFNamespace,
-				Name:      tcSvc004DPUServiceIPAMName,
-			}, current)).To(Succeed(), "AfterAll: failed to get pool1 DPUServiceIPAM")
+			liveIPAM, err := getDPUServiceIPAM(ctx, mgmtClient, cfg.DPFNamespace,
+				tcSvc004DPUServiceIPAMName)
+			Expect(err).NotTo(HaveOccurred(), "AfterAll: failed to get pool1 DPUServiceIPAM")
+			currentNetwork, err := ipamNetworkConfigFor(liveIPAM)
+			Expect(err).NotTo(HaveOccurred(), "AfterAll: failed to read pool1 DPUServiceIPAM network config")
 
-			if !reflect.DeepEqual(current.Spec, originalIPAMSpec) {
-				By("AfterAll: restoring the original pool1 DPUServiceIPAM spec")
-				patch := client.MergeFrom(current.DeepCopy())
-				current.Spec = *originalIPAMSpec.DeepCopy()
-				Expect(mgmtClient.Patch(ctx, current, patch)).To(Succeed(),
+			if currentNetwork.gatewayIndex == nil ||
+				*currentNetwork.gatewayIndex != *originalNetworkConfig.gatewayIndex {
+				By("AfterAll: restoring the original pool1 DPUServiceIPAM gatewayIndex")
+				Expect(patchIPAMNetworkGatewayIndex(ctx, mgmtClient, liveIPAM, currentNetwork,
+					*originalNetworkConfig.gatewayIndex)).To(Succeed(),
 					"AfterAll: failed to restore pool1 DPUServiceIPAM")
 			}
 
@@ -113,9 +111,18 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 					Namespace: cfg.DPFNamespace,
 					Name:      tcSvc004DPUServiceIPAMName,
 				}, ipam)).To(Succeed())
-				g.Expect(ipam.Spec).To(Equal(originalIPAMSpec))
 				g.Expect(ipam.Status.ObservedGeneration).To(BeNumerically(">=", ipam.Generation))
 				g.Expect(isReady(ipam.Status.Conditions)).To(BeTrue())
+
+				restoredIPAM, err := getDPUServiceIPAM(ctx, mgmtClient, cfg.DPFNamespace,
+					tcSvc004DPUServiceIPAMName)
+				g.Expect(err).NotTo(HaveOccurred())
+				restoredNetwork, err := ipamNetworkConfigFor(restoredIPAM)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(restoredNetwork.network).To(Equal(originalNetworkConfig.network))
+				g.Expect(restoredNetwork.prefixSize).To(Equal(originalNetworkConfig.prefixSize))
+				g.Expect(restoredNetwork.gatewayIndex).NotTo(BeNil())
+				g.Expect(*restoredNetwork.gatewayIndex).To(Equal(*originalNetworkConfig.gatewayIndex))
 
 				pool := &nvipamv1.CIDRPool{}
 				g.Expect(hostedClient.Get(ctx, client.ObjectKey{
@@ -154,7 +161,7 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 						"DPU must be recreated with a new UID after cleanup deletes it")
 					g.Expect(recreatedDPU.Status.Phase).To(Equal(provisioningv1.DPUReady),
 						"recreated DPU must be Ready after restoring the original gateway")
-				}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+				}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 				waitForClusterHealthAfterDPUReprovisioning()
 			} else {
@@ -193,16 +200,22 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 				Namespace: cfg.DPFNamespace,
 				Name:      tcSvc004DPUServiceIPAMName,
 			}, ipam)).To(Succeed(), "pool1 DPUServiceIPAM must exist")
-			Expect(ipam.Spec.IPV4Network).NotTo(BeNil(),
-				"pool1 DPUServiceIPAM must use ipv4Network")
-			Expect(ipam.Spec.IPV4Network.Network).NotTo(BeEmpty(),
-				"pool1 DPUServiceIPAM network must be set")
-			Expect(ipam.Spec.IPV4Network.GatewayIndex).NotTo(BeNil(),
-				"pool1 DPUServiceIPAM must configure a gateway for HBN")
-			Expect(ipam.Spec.IPV4Network.PrefixSize).To(Equal(int32(29)),
-				"TC-SVC-004 gateway-index update expects pool1 /29 allocations")
 			Expect(isReady(ipam.Status.Conditions)).To(BeTrue(),
 				"pool1 DPUServiceIPAM must be Ready before update")
+
+			// DPF 26.11 stores the pool under spec.network; older clusters use
+			// the deprecated spec.ipv4Network. ipamNetworkConfigFor accepts both.
+			liveIPAM, err := getDPUServiceIPAM(ctx, mgmtClient, cfg.DPFNamespace,
+				tcSvc004DPUServiceIPAMName)
+			Expect(err).NotTo(HaveOccurred())
+			networkConfig, err := ipamNetworkConfigFor(liveIPAM)
+			Expect(err).NotTo(HaveOccurred(), "pool1 DPUServiceIPAM must use a network-mode pool")
+			Expect(networkConfig.network).NotTo(BeEmpty(),
+				"pool1 DPUServiceIPAM network must be set")
+			Expect(networkConfig.gatewayIndex).NotTo(BeNil(),
+				"pool1 DPUServiceIPAM must configure a gateway for HBN")
+			Expect(networkConfig.prefixSize).To(Equal(int32(29)),
+				"TC-SVC-004 gateway-index update expects pool1 /29 allocations")
 
 			pool := &nvipamv1.CIDRPool{}
 			Eventually(func(g Gomega) {
@@ -210,9 +223,9 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 					Namespace: cfg.DPFNamespace,
 					Name:      tcSvc004DPUServiceIPAMName,
 				}, pool)).To(Succeed())
-				g.Expect(pool.Spec.CIDR).To(Equal(ipam.Spec.IPV4Network.Network))
+				g.Expect(pool.Spec.CIDR).To(Equal(networkConfig.network))
 				g.Expect(pool.Spec.GatewayIndex).NotTo(BeNil())
-				g.Expect(*pool.Spec.GatewayIndex).To(Equal(*ipam.Spec.IPV4Network.GatewayIndex))
+				g.Expect(*pool.Spec.GatewayIndex).To(Equal(*networkConfig.gatewayIndex))
 				g.Expect(pool.Status.Allocations).NotTo(BeEmpty(),
 					"pool1 CIDRPool must have existing allocations")
 			}).WithTimeout(5 * time.Minute).WithPolling(10 * time.Second).Should(Succeed())
@@ -230,14 +243,14 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 					"pool1 CIDRPool must contain HBN IP %s on DPU node %s", pod.IP, dpuNodeName)
 			}
 
-			originalIPAMSpec = *ipam.Spec.DeepCopy()
+			originalNetworkConfig = networkConfig
 			originalCIDRPool = pool.DeepCopy()
 			originalHBNPods = pods
 			targetDPU, err = findReadyDPUWithHBNPod(ctx, mgmtClient, cfg.DPFNamespace, pods)
 			Expect(err).NotTo(HaveOccurred())
-			originalGatewayIndex := *ipam.Spec.IPV4Network.GatewayIndex
+			originalGatewayIndex := *networkConfig.gatewayIndex
 			updatedGatewayIndex = originalGatewayIndex + 1
-			addressesPerPrefix := int32(1) << uint32(32-ipam.Spec.IPV4Network.PrefixSize)
+			addressesPerPrefix := int32(1) << uint32(32-networkConfig.prefixSize)
 			lastUsableGatewayIndex := addressesPerPrefix - 2
 			Expect(updatedGatewayIndex).To(BeNumerically("<=", lastUsableGatewayIndex),
 				"incremented pool1 gatewayIndex must remain before the /29 broadcast address")
@@ -249,22 +262,23 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 		})
 
 		It("should update pool1 gatewayIndex without changing existing HBN pods", func() {
-			ipam := &dpuservicev1.DPUServiceIPAM{}
-			Expect(mgmtClient.Get(ctx, client.ObjectKey{
-				Namespace: cfg.DPFNamespace,
-				Name:      tcSvc004DPUServiceIPAMName,
-			}, ipam)).To(Succeed())
-			Expect(ipam.Spec).To(Equal(originalIPAMSpec))
+			liveIPAM, err := getDPUServiceIPAM(ctx, mgmtClient, cfg.DPFNamespace,
+				tcSvc004DPUServiceIPAMName)
+			Expect(err).NotTo(HaveOccurred())
+			networkConfig, err := ipamNetworkConfigFor(liveIPAM)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(networkConfig.deprecated).To(Equal(originalNetworkConfig.deprecated))
+			Expect(networkConfig.network).To(Equal(originalNetworkConfig.network))
+			Expect(networkConfig.prefixSize).To(Equal(originalNetworkConfig.prefixSize))
+			Expect(networkConfig.gatewayIndex).NotTo(BeNil())
+			Expect(*networkConfig.gatewayIndex).To(Equal(*originalNetworkConfig.gatewayIndex))
 
-			expectedIPAMSpec := originalIPAMSpec.DeepCopy()
-			expectedIPAMSpec.IPV4Network.GatewayIndex = &updatedGatewayIndex
 			expectedCIDRPool := originalCIDRPool.DeepCopy()
 			expectedCIDRPool.Spec.GatewayIndex = &updatedGatewayIndex
 
 			By(fmt.Sprintf("Changing pool1 gatewayIndex to %d", updatedGatewayIndex))
-			patch := client.MergeFrom(ipam.DeepCopy())
-			ipam.Spec.IPV4Network.GatewayIndex = &updatedGatewayIndex
-			Expect(mgmtClient.Patch(ctx, ipam, patch)).To(Succeed())
+			Expect(patchIPAMNetworkGatewayIndex(ctx, mgmtClient, liveIPAM, networkConfig,
+				updatedGatewayIndex)).To(Succeed())
 
 			By("Waiting for gatewayIndex to be reconciled to the DPUCluster CIDRPool")
 			Eventually(func(g Gomega) {
@@ -273,9 +287,19 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 					Namespace: cfg.DPFNamespace,
 					Name:      tcSvc004DPUServiceIPAMName,
 				}, currentIPAM)).To(Succeed())
-				g.Expect(currentIPAM.Spec).To(Equal(*expectedIPAMSpec))
 				g.Expect(currentIPAM.Status.ObservedGeneration).To(BeNumerically(">=", currentIPAM.Generation))
 				g.Expect(isReady(currentIPAM.Status.Conditions)).To(BeTrue())
+
+				updatedIPAM, err := getDPUServiceIPAM(ctx, mgmtClient, cfg.DPFNamespace,
+					tcSvc004DPUServiceIPAMName)
+				g.Expect(err).NotTo(HaveOccurred())
+				updatedNetwork, err := ipamNetworkConfigFor(updatedIPAM)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(updatedNetwork.deprecated).To(Equal(networkConfig.deprecated))
+				g.Expect(updatedNetwork.network).To(Equal(originalNetworkConfig.network))
+				g.Expect(updatedNetwork.prefixSize).To(Equal(originalNetworkConfig.prefixSize))
+				g.Expect(updatedNetwork.gatewayIndex).NotTo(BeNil())
+				g.Expect(*updatedNetwork.gatewayIndex).To(Equal(updatedGatewayIndex))
 
 				pool := &nvipamv1.CIDRPool{}
 				g.Expect(hostedClient.Get(ctx, client.ObjectKey{
@@ -334,7 +358,7 @@ var _ = Describe("TC-SVC-004: Edit DPUServiceIPAM Object",
 				g.Expect(current.Status.Phase).To(Equal(provisioningv1.DPUReady),
 					"replacement DPU must be Ready")
 				replacementDPU = *current.DeepCopy()
-			}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+			}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 			waitForClusterHealthAfterDPUReprovisioning()
 

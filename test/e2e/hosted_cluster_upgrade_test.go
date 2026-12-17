@@ -10,7 +10,6 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -254,7 +253,7 @@ var _ = Describe("Hosted Cluster Upgrade", Label("hosted-upgrade"), Ordered, fun
 			}
 			g.Expect(readyCount).To(BeNumerically(">=", expectedDPUs),
 				"Expected %d DPUs Ready, got %d", expectedDPUs, readyCount)
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("All %d DPUs reprovisioned and Ready\n", expectedDPUs)
 	})
@@ -266,7 +265,7 @@ var _ = Describe("Hosted Cluster Upgrade", Label("hosted-upgrade"), Ordered, fun
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(len(readyNodes)).To(BeNumerically(">=", expectedNodes),
 				"Expected at least %d Ready DPU worker nodes, got %d", expectedNodes, len(readyNodes))
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("All %d DPU worker nodes Ready after upgrade\n", expectedNodes)
 	})
