@@ -225,10 +225,27 @@ zero_trust_dpu_node_name() {
     echo "dpu-node-worker-$1"
 }
 
+list_zt_tenant_workers() {
+    if [ -n "${tenant_worker_selection:-}" ]; then
+        printf '%s\n' "${tenant_worker_selection}" | tr ',' '\n' | sort -n
+    else
+        list_zero_trust_dpu_hosts
+    fi
+}
+
+zt_tenant_worker_name() {
+    local variable="WORKER_${1}_NAME"
+    printf '%s\n' "${!variable:-zt-tenant-worker-${1}}"
+}
+
 # Deployment-configuration checks abort the run on a partial or stale .env.
 # clean-all tears down whatever a previous run left behind (including a run
 # that failed mid-way), so cleanup.sh sets SKIP_DEPLOYMENT_VALIDATION=true
 # before sourcing this file. Values are still computed; only the checks skip.
+zt_tenant_kubeconfig_path() {
+    printf '%s.kubeconfig\n' "${1:-${ZT_TENANT_CLUSTER_NAME}}"
+}
+
 _deployment_validation_enabled() {
     [ "${SKIP_DEPLOYMENT_VALIDATION:-false}" != "true" ]
 }
@@ -380,7 +397,6 @@ if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
 
     # Tenant HostedCluster (physical workers); used by make deploy-zt-tenant-cluster
     ZT_TENANT_CLUSTER_NAME=${ZT_TENANT_CLUSTER_NAME:-tenant}
-    ZT_TENANT_KUBECONFIG=${ZT_TENANT_KUBECONFIG:-tenant.kubeconfig}
     ZT_TENANT_GENERATED_DIR="${GENERATED_DIR}/zt-tenant"
     # Runtime defaults mirror ci/env.defaults, so a .env generated before a
     # ZT_TENANT_* variable existed still validates and deploys.

@@ -208,13 +208,13 @@ OCP_RELEASE_IMAGE=quay.io/openshift-release-dev/ocp-release:4.20.0-multi
 
 ### Zero Trust tenant HostedCluster (three-cluster flow)
 
-After `make all-zt`, `make deploy-zt-tenant-cluster` provisions a **second** HostedCluster on the **same physical servers** that host the DPUs (one tenant worker per server). It uses **MultiCluster Engine** (Assisted Service + shared HyperShift operator), an Agent-platform **NodePool**, **InfraEnv**, and **BareMetalHost** objects in the tenant hosted control plane namespace (`${CLUSTERS_NAMESPACE}-${ZT_TENANT_CLUSTER_NAME}`). The DPU HostedCluster stays owned by **DPFHCPProvisioner**; the tenant cluster is separate, with its own kubeconfig (`ZT_TENANT_KUBECONFIG`, default `tenant.kubeconfig`).
+After `make all-zt`, `make deploy-zt-tenant-cluster` provisions a **second** HostedCluster on the **same physical servers** that host the DPUs (one tenant worker per server). It uses **MultiCluster Engine** (Assisted Service + shared HyperShift operator), an Agent-platform **NodePool**, **InfraEnv**, and **BareMetalHost** objects in the tenant hosted control plane namespace (`${CLUSTERS_NAMESPACE}-${ZT_TENANT_CLUSTER_NAME}`). The DPU HostedCluster stays owned by **DPFHCPProvisioner**; the tenant cluster is separate, with its own kubeconfig (`<tenant-name>.kubeconfig`, for example `tenant.kubeconfig`).
 
 **CI / env requirements (in addition to Zero Trust worker + DPU inventory):**
 
 - **`HYPERSHIFT_INSTALL_METHOD=mce`** — the default for every flow: Zero Trust installs HyperShift through MultiCluster Engine. `binary` installs the HyperShift operator from the CLI/operator image instead, but the tenant phase (`make deploy-zt-tenant-cluster` or `ZT_DEPLOY_TENANT_CLUSTER=true`) requires `mce`, because the tenant runs on MCE's shared HyperShift and Assisted Service.
 - **`ZT_DEPLOY_TENANT_CLUSTER`** — `true` makes `make all-zt` end by deploying the tenant HostedCluster, so one command completes the whole three-cluster flow. Default `false`, which leaves `make all-zt` unchanged and the tenant as a separate `make deploy-zt-tenant-cluster`. When enabled, `all-zt` runs `make validate-zt-tenant-config` first, so a bad tenant variable fails before the cluster work instead of an hour into the deployment, and it requires `HYPERSHIFT_INSTALL_METHOD=mce`, the default.
-- **`ZT_TENANT_CLUSTER_NAME`** / **`ZT_TENANT_KUBECONFIG`** — tenant HostedCluster name and kubeconfig path (defaults: `tenant`, `tenant.kubeconfig`).
+- **`ZT_TENANT_CLUSTER_NAME`** — tenant HostedCluster name (default `tenant`). The tenant kubeconfig is written to `<tenant-name>.kubeconfig` in the working directory.
 - **`ZT_TENANT_BASE_DOMAIN`** — DNS base domain for the tenant API hosts (lowercase DNS name, no scheme, no trailing dot; default: `BASE_DOMAIN`). HyperShift prefixes the hosts with the tenant cluster name, so sharing the management cluster's domain is safe as long as `ZT_TENANT_CLUSTER_NAME` differs from `HOSTED_CLUSTER_NAME`.
 - **`ZT_TENANT_CLUSTER_NETWORK_CIDR`** / **`ZT_TENANT_SERVICE_NETWORK_CIDR`** — guest pod and service networks for the tenant cluster. Defaults are the HyperShift defaults (`10.128.0.0/14`, `172.30.0.0/16`); the tenant is a separate cluster, so they may match the management cluster's `POD_CIDR`/`SERVICE_CIDR`. Override only if you need distinct ranges.
 - **`ZT_TENANT_PULL_SECRET_NAME`** — name of the pull secret in the tenant hosted control plane namespace (matches `InfraEnv.spec.pullSecretRef`; default `zt-tenant-pull-secret`).
@@ -242,9 +242,37 @@ Lab checklist:
 **Sequence:**
 
 1. Complete `make all-zt` (DPU HostedCluster healthy; `DPFHCPProvisioner` Ready).
-2. Run `make deploy-zt-tenant-cluster`. Before any cluster call it validates the whole tenant env surface (mode and install method, cluster/base-domain/object names, agent label key, both IPv4 CIDRs, RHCOS architecture (`x86_64`/`aarch64`), release version format, RHCOS mirror URL schemes, `ETCD_STORAGE_CLASS`, the `ZT_TENANT_KUBECONFIG` target (existing writable directory, distinct from the management kubeconfig), the DPU-host worker inventory, the SSH public (`.pub`) key, and the four RHCOS URL/version variables used by the `AgentServiceConfig` osImage). It then proceeds with idempotent skips for existing HostedCluster / BMH / NodePool where safe.
+2. Run `make deploy-zt-tenant-cluster`. Before any cluster call it validates the whole tenant env surface (mode and install method, cluster/base-domain/object names, agent label key, both IPv4 CIDRs, RHCOS architecture (`x86_64`/`aarch64`), release version format, RHCOS mirror URL schemes, `ETCD_STORAGE_CLASS`, the derived kubeconfig path (writable parent directory, distinct from the management and DPU kubeconfigs), the DPU-host worker inventory, the SSH public (`.pub`) key, and the four RHCOS URL/version variables used by the `AgentServiceConfig` osImage). It then checks BareMetalHosts, Agent assignments, and worker reservations across the management cluster. It reserves the workers before submitting BareMetalHosts. A rerun can reuse matching BareMetalHosts and reservations belonging to the same tenant.
 
 To run both phases in one command, set `ZT_DEPLOY_TENANT_CLUSTER=true` (in `.env` or on the command line) before `make all-zt`; it validates the tenant configuration first and the tenant phase comes after `verify-zt-deployment`. Every phase is idempotent, so a failed run can be resumed by repeating the same command.
+
+#### Add another tenant
+
+Configure the physical servers in `WORKER_<N>_*` and bring their DPUs to `Ready` and `Operational` in the shared DPU HostedCluster. If a selected worker is powered off after tenant teardown, power it on through its BMC and wait for its DPU to recover before running the check.
+
+Keep the full worker inventory in `.env`. Pass a new tenant name and the indices of only the workers it should use. Use comma-separated indices for multiple workers, such as `TENANT_WORKERS=2,3`.
+
+```bash
+make check-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2
+make add-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2
+```
+
+The check reads the management cluster to verify the DPU and host BMC mapping, detect HostedCluster and NodePool name conflicts, and check BareMetalHosts, Agent assignments, and host reservations. The add target runs these checks before creating the HostedCluster. It reserves the selected servers and rechecks for BareMetalHost and Agent conflicts immediately before creating the BareMetalHosts. It creates `clusters/tenant2`, `clusters/tenant2-workers`, and `clusters-tenant2/zt-tenant2-infraenv` with the default namespace settings, and writes `./tenant2.kubeconfig`. The selected DPUs stay in the shared DPU cluster.
+
+Pass `VAR=value` on the Make command line to override a setting for one tenant. Omitted settings use `.env` or the script defaults. Use the same overrides with the check and add targets.
+
+For example, choose an available pod CIDR for `tenant2` and pass it as `ZT_TENANT_CLUSTER_NETWORK_CIDR`.
+
+```bash
+make check-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2 \
+  ZT_TENANT_CLUSTER_NETWORK_CIDR=10.136.0.0/14 &&
+make add-zt-tenant-cluster TENANT_NAME=tenant2 TENANT_WORKERS=2 \
+  ZT_TENANT_CLUSTER_NETWORK_CIDR=10.136.0.0/14
+```
+
+Use `ZT_TENANT_SERVICE_NETWORK_CIDR` the same way to set the tenant's service network.
+
+The add target requires a fresh tenant name and workers with no existing BareMetalHosts. Before redeploying a failed tenant, delete that tenant and wait for its BareMetalHosts and host reservations to clear. The reservations belong to the HostedCluster and are garbage-collected when it is deleted. Check that the servers are free in any other management clusters you use before running the add target.
 
 ### Custom Registry
 
