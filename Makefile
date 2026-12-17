@@ -1,5 +1,5 @@
 # Include environment variables (skip for targets that don't need a .env)
-ifeq ($(filter generate-env validate-env-files generate-env-test validate-env-test-files test-go-e2e help,$(MAKECMDGOALS)),)
+ifeq ($(filter generate-env validate-env-files generate-env-test validate-env-test-files test-go-e2e help delete-zt-tenant-cluster,$(MAKECMDGOALS)),)
 include .env
 export
 endif
@@ -432,6 +432,10 @@ deploy-core-operator-sources:
 update-etc-hosts:
 	@scripts/update-etc-hosts.sh update_etc_hosts
 
+.PHONY: delete-zt-tenant-cluster
+delete-zt-tenant-cluster:
+	@bash $(CLEANUP_SCRIPT) delete-zt-tenant-cluster
+
 .PHONY: clean-all
 clean-all:
 	@$(DPF_INSTALLER_SCRIPT) clean
@@ -808,6 +812,7 @@ help:
 	@echo "  all-zt            - Zero Trust setup through DPU services and hosted-cluster authorization"
 	@echo "                     Set ZT_DEPLOY_TENANT_CLUSTER=true to end with the tenant HostedCluster (full flow)"
 	@echo "  deploy-zt-tenant-cluster - After all-zt: tenant HostedCluster on physical hosts (MCE Agent + BMH; see docs)"
+	@echo "  delete-zt-tenant-cluster - Deprovision one tenant by name with TENANT_NAME=tenant2"
 	@echo "  create-cluster    - Create a new cluster"
 	@echo "  create-day2-cluster - Create a day2 cluster for worker nodes with DPUs"
 	@echo "  get-day2-iso      - Get ISO URL for worker nodes with DPUs (uses day2 cluster)"
