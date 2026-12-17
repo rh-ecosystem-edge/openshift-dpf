@@ -11,27 +11,28 @@ import (
 )
 
 type TestConfig struct {
-	EnvFile              string
-	Kubeconfig           string
-	HostedClusterName    string
-	ClustersNamespace    string
-	DPFNamespace         string
-	WorkloadNamespace    string
-	DPUClusterName       string
-	DPUDeploymentName    string
-	UpgradeReleaseImage  string
-	NewBFBURL            string
-	NewBFBFileName       string
-	NewBFBVersionsBSP    string
-	NewBFBVersionsDOCA   string
-	NewBFBVersionsUEFI   string
-	NewBFBVersionsATF    string
-	UpgradeMachineOSURL  string
-	PingCount            int
-	PingHBNToHBN         bool
-	WorkerCount          int
-	ExternalRouterIP     string
-	ClusterHealthTimeout time.Duration
+	EnvFile                     string
+	Kubeconfig                  string
+	HostedClusterName           string
+	ClustersNamespace           string
+	HostedControlPlaneNamespace string
+	DPFNamespace                string
+	WorkloadNamespace           string
+	DPUClusterName              string
+	DPUDeploymentName           string
+	UpgradeReleaseImage         string
+	NewBFBURL                   string
+	NewBFBFileName              string
+	NewBFBVersionsBSP           string
+	NewBFBVersionsDOCA          string
+	NewBFBVersionsUEFI          string
+	NewBFBVersionsATF           string
+	UpgradeMachineOSURL         string
+	PingCount                   int
+	PingHBNToHBN                bool
+	WorkerCount                 int
+	ExternalRouterIP            string
+	ClusterHealthTimeout        time.Duration
 }
 
 var cfg TestConfig
@@ -40,8 +41,8 @@ func init() {
 	flag.StringVar(&cfg.EnvFile, "env-file", ".env.test", "path to env file (KEY=VALUE format) with test configuration")
 }
 
-// LoadConfig loads the env file pointed to by cfg.EnvFile and populates cfg from env vars.
-// Must be called after flag.Parse() runs — i.e., at the start of BeforeSuite.
+// LoadConfig populates cfg from the specified env file and process environment after flag parsing.
+// It returns an error if the file cannot be read or the configuration is invalid.
 func LoadConfig() error {
 	if err := loadEnvFile(cfg.EnvFile); err != nil {
 		return err
@@ -52,6 +53,7 @@ func LoadConfig() error {
 	}
 	cfg.HostedClusterName = envOrDefault("HOSTED_CLUSTER_NAME", "doca")
 	cfg.ClustersNamespace = envOrDefault("CLUSTERS_NAMESPACE", "clusters")
+	cfg.HostedControlPlaneNamespace = envOrDefault("HOSTED_CONTROL_PLANE_NAMESPACE", cfg.ClustersNamespace+"-"+cfg.HostedClusterName)
 	cfg.DPFNamespace = envOrDefault("DPF_NAMESPACE", "dpf-operator-system")
 	cfg.WorkloadNamespace = envOrDefault("SANITY_TESTS_WORKLOAD_NAMESPACE", "workload")
 	cfg.DPUClusterName = envOrDefault("DPU_CLUSTER_NAME", "doca")
