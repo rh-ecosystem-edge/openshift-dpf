@@ -30,7 +30,7 @@ spec:
       annotations:
         k8s.v1.cni.cncf.io/networks: |-
           [
-          {"name": "iprequest", "interface": "ip_lo", "cni-args": {"poolNames": ["loopback-zt44"], "poolType": "cidrpool"}},
+          {"name": "iprequest", "interface": "ip_lo", "cni-args": {"poolNames": ["<HBN_LOOPBACK_POOL_NAME>"], "poolType": "cidrpool"}},
           {"name": "iprequest", "interface": "ip_pf0hpf_red", "cni-args": {"poolNames": ["pool1"], "poolType": "cidrpool", "allocateDefaultGateway": true}},
           {"name": "iprequest", "interface": "ip_pf0hpf_blue", "cni-args": {"poolNames": ["pool2"], "poolType": "cidrpool", "allocateDefaultGateway": true}}
           ]

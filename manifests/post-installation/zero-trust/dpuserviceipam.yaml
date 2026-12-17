@@ -24,9 +24,9 @@ spec:
 apiVersion: svc.dpu.nvidia.com/v1alpha1
 kind: DPUServiceIPAM
 metadata:
-  name: loopback-zt44
+  name: <HBN_LOOPBACK_POOL_NAME>
   namespace: dpf-operator-system
 spec:
   network:
-    network: "11.44.0.0/24"
+    network: "<HBN_LOOPBACK_POOL_CIDR>"
     prefixSize: 32

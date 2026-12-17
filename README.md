@@ -122,6 +122,28 @@ or pending, it sets all of them to `Default`. It power cycles only the hosts
 with one `Enabled` in force, so a running Zero Trust host is not touched, and
 then checks that every granular control on them reads `Default` in force.
 
+### Zero Trust HBN loopback pools
+
+Zero Trust uses `CLUSTER_NAME` to select the HBN loopback pool. Each DPU gets
+a /32 within the pool for its VXLAN source address. The DOCA labs use
+non-overlapping pools so their HBNs can share the same EVPN fabric.
+
+| `CLUSTER_NAME` | Pool | CIDR |
+| --- | --- | --- |
+| `doca1` | `loopback-doca1` | `11.41.0.0/24` |
+| `doca2` | `loopback-doca2` | `11.42.0.0/24` |
+| `doca3` | `loopback-doca3` | `11.43.0.0/24` |
+| `doca4` | `loopback-doca4` | `11.44.0.0/24` |
+| `doca5` | `loopback-doca5` | `11.45.0.0/24` |
+| `doca8` | `loopback-doca8` | `11.48.0.0/24` |
+| `doca10` | `loopback-doca10` | `11.40.0.0/24` |
+
+Other cluster names use `loopback-global` (`11.55.0.0/24`). Applying the new
+HBN configuration on an existing DOCA deployment can interrupt DPU-forwarded
+traffic while HBN reconfigures its VXLAN source. Deploy DOCA4 with the new
+pool on a fresh cluster if its existing HBNs still use `loopback-zt44`. The
+two pool names cover the same addresses.
+
 ### Scaling Out Zero Trust DPUs
 
 Add `WORKER_<N>_DPU_BMC_IPS` for each new host to the inputs used to generate

@@ -68,6 +68,24 @@ function prepare_zero_trust_provisioning_manifests() {
     log [INFO] "Zero Trust provisioning manifests prepared successfully"
 }
 
+function zero_trust_hbn_loopback_pool() {
+    local pool_name="loopback-${CLUSTER_NAME}" pool_cidr
+    case "${CLUSTER_NAME}" in
+        doca1)  pool_cidr=11.41.0.0/24 ;;
+        doca2)  pool_cidr=11.42.0.0/24 ;;
+        doca3)  pool_cidr=11.43.0.0/24 ;;
+        doca4)  pool_cidr=11.44.0.0/24 ;;
+        doca5)  pool_cidr=11.45.0.0/24 ;;
+        doca8)  pool_cidr=11.48.0.0/24 ;;
+        doca10) pool_cidr=11.40.0.0/24 ;;
+        *)
+            pool_name=loopback-global
+            pool_cidr=11.55.0.0/24
+            ;;
+    esac
+    printf '%s %s\n' "${pool_name}" "${pool_cidr}"
+}
+
 function prepare_zero_trust_service_manifests() {
     if [ "${DPF_DEPLOYMENT_MODE}" != "zero-trust" ]; then
         log [ERROR] "Zero Trust service manifests require DPF_DEPLOYMENT_MODE=zero-trust"
@@ -115,6 +133,14 @@ function prepare_zero_trust_service_manifests() {
     local hbn_helm_chart_version="${HBN_HELM_CHART_VERSION:-3.4.0}"
     local hbn_image_repo="${HBN_IMAGE_REPO:-nvcr.io/nvidia/doca/doca_hbn}"
     local hbn_image_tag="${HBN_IMAGE_TAG:-3.4.0-doca3.4.0}"
+    local loopback_pool_name loopback_pool_cidr
+    read -r loopback_pool_name loopback_pool_cidr <<< "$(zero_trust_hbn_loopback_pool)"
+
+    update_file_multi_replace \
+        "${ZERO_TRUST_POST_INSTALL_DIR}/dpuserviceipam.yaml" \
+        "${GENERATED_ZT_SERVICE_DIR}/dpuserviceipam-zero-trust.yaml" \
+        "<HBN_LOOPBACK_POOL_NAME>" "${loopback_pool_name}" \
+        "<HBN_LOOPBACK_POOL_CIDR>" "${loopback_pool_cidr}"
 
     update_file_multi_replace \
         "${ZERO_TRUST_POST_INSTALL_DIR}/dpuservicetemplate.yaml" \
@@ -123,12 +149,12 @@ function prepare_zero_trust_service_manifests() {
         "<HBN_HELM_CHART_VERSION>" "${hbn_helm_chart_version}" \
         "<HBN_IMAGE_REPO>" "${hbn_image_repo}" \
         "<HBN_IMAGE_TAG>" "${hbn_image_tag}" \
+        "<HBN_LOOPBACK_POOL_NAME>" "${loopback_pool_name}" \
         "<DPU_VALUES>" "${dpu_values}"
 
     local manifest
     for manifest in \
         dpuserviceinterface \
-        dpuserviceipam \
         dpuservicenad; do
         update_file_multi_replace \
             "${ZERO_TRUST_POST_INSTALL_DIR}/${manifest}.yaml" \
@@ -347,6 +373,8 @@ function update_zero_trust_hbn_configuration() {
 
     get_kubeconfig
 
+    local ipam_manifest="${GENERATED_ZT_SERVICE_DIR}/dpuserviceipam-zero-trust.yaml"
+    retry 5 30 apply_manifest "${ipam_manifest}" true || return 1
     local manifest="${GENERATED_ZT_SERVICE_DIR}/dpuservicetemplate-zero-trust.yaml"
     log [INFO] "Applying Zero Trust HBN configuration"
     retry 5 30 apply_manifest "${manifest}" true
