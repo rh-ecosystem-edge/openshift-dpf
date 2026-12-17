@@ -1,7 +1,9 @@
 # Include environment variables (skip for targets that don't need a .env)
 ifeq ($(filter generate-env validate-env-files generate-env-test validate-env-test-files test-go-e2e help,$(MAKECMDGOALS)),)
+ifneq ($(MAKECMDGOALS),hosted-cluster-status)
 include .env
 export
+endif
 endif
 
 # GNU Make's include .env keeps surrounding quotes. Strip so
@@ -656,6 +658,11 @@ add-worker-nodes:
 	@echo "Run 'make worker-status' to monitor progress."
 	@echo "================================================================================"
 
+# Inspect hosted clusters through the active management oc context.
+.PHONY: hosted-cluster-status
+hosted-cluster-status:
+	@bash scripts/hosted-cluster-status.sh
+
 .PHONY: worker-status
 worker-status:
 	@$(WORKER_SCRIPT) display-worker-status
@@ -886,6 +893,7 @@ help:
 	@echo "  restore-host-trusted-dpus - Turn host RShim and host privilege back on through every WORKER_<N>_DPU_BMC_IPS BMC after Zero Trust (part of all)"
 	@echo "  reset-dpu-privilege-controls - Set Enabled granular host privilege controls back to Default on every WORKER_<N>_DPU_BMC_IPS BMC before Zero Trust (part of all-zt and scale-out-zt-dpus)"
 	@echo "  add-worker-nodes  - Provision worker nodes via BMO/Redfish (uses WORKER_* env vars)"
+	@echo "  hosted-cluster-status - Show hosted cluster endpoints, release and workers (optional: TENANT_NAME=<name>)"
 	@echo "  worker-status     - Display provisioning status for all configured workers"
 	@echo "  worker-secure-boot - Read, set, or monitor worker Secure Boot (SECURE_BOOT_ACTION=show|set|wait|all)"
 	@echo "  worker-secure-boot-enable - Enable Secure Boot on all workers (optional SECURE_BOOT_TIMEOUT_MINUTES=15)"
