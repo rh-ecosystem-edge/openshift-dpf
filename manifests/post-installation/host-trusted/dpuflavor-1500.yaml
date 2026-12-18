@@ -39,48 +39,28 @@ spec:
       #!/bin/bash
       set -e
 
+      # This script is executed by dpu-agent during DPU provisioning (the
+      # dpf-ovs.service unit was removed; dpf-hcp-provisioner-operator PR
+      # #418). Do NOT restart openvswitch from this script: by the time
+      # dpu-agent runs it, the DOCA stack already owns p0, and an OVS
+      # restart breaks its re-bind ("could not open network device p0
+      # (File exists)"), which strands the host whose only uplink is p0.
+      # Use --no-wait like the zero-trust flavor; ovs-vswitchd applies
+      # other_config changes without a restart.
       _ovs-vsctl() {
-        ovs-vsctl --timeout 15 "$@"
+        ovs-vsctl --no-wait --timeout 15 "$@"
       }
 
-      restart_ovs=false
-
-      _ovs-get-other-config() {
-        _ovs-vsctl --if-exists get Open_vSwitch . "other_config:$1" 2>/dev/null | tr -d '"'
-      }
-
-      _ovs-set-other-config() {
-        if [ "$(_ovs-get-other-config "$1")" != "$2" ]; then
-          _ovs-vsctl set Open_vSwitch . "other_config:$1=$2"
-          restart_ovs=true
-        fi
-      }
-
-      _ovs-remove-other-config() {
-        if [ -n "$(_ovs-get-other-config "$1")" ]; then
-          _ovs-vsctl remove Open_vSwitch . other_config "$1"
-          restart_ovs=true
-        fi
-      }
-
-      _ovs-set-other-config doca-init true
-      _ovs-set-other-config dpdk-max-memzones 50000
-      _ovs-set-other-config hw-offload true
-      _ovs-set-other-config pmd-quiet-idle true
-      _ovs-set-other-config max-idle 20000
-      _ovs-set-other-config max-revalidator 5000
-      _ovs-set-other-config doca-congestion-threshold 60
-      _ovs-set-other-config flow-limit 500000
-      _ovs-set-other-config hw-offload-ct-unidir-udp-enabled true
-      _ovs-remove-other-config default-datapath-type
-
-      if [ "$restart_ovs" = true ]; then
-        if systemctl list-unit-files openvswitch-switch.service &>/dev/null; then
-          systemctl restart openvswitch-switch
-        elif systemctl list-unit-files openvswitch.service &>/dev/null; then
-          systemctl restart openvswitch
-        fi
-      fi
+      _ovs-vsctl set Open_vSwitch . other_config:doca-init=true
+      _ovs-vsctl set Open_vSwitch . other_config:dpdk-max-memzones=50000
+      _ovs-vsctl set Open_vSwitch . other_config:hw-offload=true
+      _ovs-vsctl set Open_vSwitch . other_config:pmd-quiet-idle=true
+      _ovs-vsctl set Open_vSwitch . other_config:max-idle=20000
+      _ovs-vsctl set Open_vSwitch . other_config:max-revalidator=5000
+      _ovs-vsctl set Open_vSwitch . other_config:doca-congestion-threshold=60
+      _ovs-vsctl set Open_vSwitch . other_config:flow-limit=500000
+      _ovs-vsctl set Open_vSwitch . other_config:hw-offload-ct-unidir-udp-enabled=true
+      _ovs-vsctl --if-exists remove Open_vSwitch . other_config default-datapath-type
 
       _ovs-vsctl --may-exist add-br br-sfc
       _ovs-vsctl set bridge br-sfc datapath_type=netdev
