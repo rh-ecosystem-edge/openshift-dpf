@@ -178,7 +178,7 @@ ensure_thanos_nodeport() {
         log "INFO" "thanos-querier-nodeport already exists" >&2
     else
         log "INFO" "Creating thanos-querier-nodeport service" >&2
-        hosted_oc apply -f "${STRESS_PROFILES_DIR}/thanos-querier-nodeport.yaml"
+        hosted_oc apply -f "${STRESS_PROFILES_DIR}/thanos-querier-nodeport.yaml" >&2
     fi
 
     local nodeport
