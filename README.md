@@ -569,6 +569,37 @@ For an isolated lab using self-signed BMC certificates, you can explicitly opt
 out with `make worker-secure-boot-disable REDFISH_INSECURE=true` (or the enable
 target). Use that only on a trusted management network.
 
+### Hosted cluster status
+
+Use the **management cluster** kubeconfig to see the DPU hosted cluster and any
+tenant hosted clusters. Run from the repository root with `oc` and `jq` installed.
+
+```bash
+# Show all hosted clusters
+make hosted-cluster-status KUBECONFIG=./kubeconfig.management
+
+# Show one hosted cluster by name
+make hosted-cluster-status KUBECONFIG=./kubeconfig.management TENANT_NAME=tenant2
+```
+
+If `oc` already uses the management context, run `make hosted-cluster-status`.
+`TENANT_NAME` also accepts the DPU hosted cluster name, such as `doca`.
+
+- **Endpoints and release** include the Kubernetes API, service publishing
+  strategies, console, OpenShift release image, and network CIDRs.
+- **Health and workers** include the HostedCluster conditions, observed and
+  desired NodePool replicas, and Ready workers reported by the hosted API.
+- **Agent tenants** show Assisted and Metal3 provisioning details. The
+  `Worker DPUs` section lists associated cards and their phase and mode when
+  DPF can resolve the physical host. `none` means the inventory has no
+  associated cards. `unavailable` means the lookup could not be made.
+
+The management context needs list access to HyperShift HostedClusters and
+NodePools. Live worker and console details also require access to the hosted
+cluster's admin kubeconfig Secret and a reachable hosted API. The report prints
+the Secret's name. DPU-only deployments can use this target without MCE, ACM,
+or Assisted Installer.
+
 ## 🎯 Supported Versions
 
 - **OpenShift**: 4.20 (only supported version)
