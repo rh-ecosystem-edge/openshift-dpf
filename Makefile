@@ -770,6 +770,10 @@ else
 	@VERIFY_DEPLOYMENT=true $(VERIFY_SCRIPT) verify-zt-deployment
 endif
 
+.PHONY: verify-zt-host-restriction
+verify-zt-host-restriction:
+	@$(VERIFY_SCRIPT) verify-zt-host-restriction
+
 .PHONY: verify-workers
 verify-workers:
 	@$(VERIFY_SCRIPT) verify-workers
@@ -907,6 +911,7 @@ help:
 	@echo "Verification:"
 	@echo "  verify-deployment     - Full verification: workers + DPU nodes + DPUDeployment"
 	@echo "  verify-zt-deployment  - Zero Trust: listed DPUs + hosted Nodes + DPUDeployment + hosted cluster operators"
+	@echo "  verify-zt-host-restriction - Check BlueField host restrictions on each Zero Trust tenant worker"
 	@echo "  verify-workers        - Wait for worker nodes to be Ready in host cluster"
 	@echo "  verify-dpu-nodes      - Wait for DPU nodes to be Ready in DPUCluster"
 	@echo "  verify-dpudeployment  - Wait for DPUDeployment to be Ready"
