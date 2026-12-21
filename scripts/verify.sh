@@ -203,12 +203,19 @@ _print_zt_dpu_conditions() {
                 | "  \(.type)=\(.status) \(.reason // ""): \(.message // "")")' || true
 }
 
-# Run one verification function; dump cluster state and stop the pipeline on failure.
+# Run one verification function and record its result for the summary.
 verify_invoke() {
     local step_fn="$1"
+    local dump_on_failure=true
+    shift
+    if [[ "${1:-}" == --no-dump-on-failure ]]; then
+        dump_on_failure=false
+        shift
+    fi
 
     echo ""
-    if "$step_fn"; then
+    log "INFO" "CHECK STARTED: ${step_fn}"
+    if "$step_fn" "$@"; then
         log "INFO" "CHECK PASSED: ${step_fn}"
         VERIFY_PASSED_STEPS+=("$step_fn")
         return 0
@@ -216,7 +223,9 @@ verify_invoke() {
 
     log "ERROR" "CHECK FAILED: ${step_fn}"
     VERIFY_FAILED_STEPS+=("$step_fn")
-    dump_system_status "verification check failed: ${step_fn}"
+    if [[ "$dump_on_failure" == true ]]; then
+        dump_system_status "verification check failed: ${step_fn}"
+    fi
     return 1
 }
 
@@ -437,6 +446,170 @@ verify_zt_deployment() {
     _verify_run_steps "${VERIFY_ZT_DEPLOYMENT_STEPS[@]}"
 }
 
+_list_zt_bluefield_pfs() {
+    local device
+    for device in /sys/bus/pci/devices/*; do
+        # These are the BlueField PF IDs used by the DPF NodeFeatureRule.
+        [[ "$(<"$device/vendor")" == 0x15b3 && ! -e "$device/physfn" ]] || continue
+        case "$(<"$device/device")" in
+            0xa2d6|0xa2dc) printf '%s\n' "$device" ;;
+        esac
+    done
+}
+
+_check_zt_bluefield_ports() {
+    local devices device netdev port bdf output ports=0 status=0
+    devices=$(_list_zt_bluefield_pfs) || return 1
+
+    while IFS= read -r device; do
+        [[ -n "$device" ]] || continue
+        bdf="${device##*/}"
+        for netdev in "$device"/net/*; do
+            port="${netdev##*/}"
+            ((++ports))
+            echo "Checking ethtool register dump on BlueField port $port ($bdf)"
+            if output=$(ethtool -d "$port" 2>&1); then
+                echo "FAIL: BlueField port $port ($bdf) allows register dumps" >&2
+                status=1
+            elif grep -Fxq 'Cannot get register dump: Operation not supported' <<< "$output"; then
+                echo "PASS: BlueField port $port ($bdf) blocks register dumps"
+            else
+                printf 'FAIL: Could not verify BlueField port %s (%s)\n%s\n' "$port" "$bdf" "$output" >&2
+                status=1
+            fi
+        done
+    done <<< "$devices"
+
+    if (( ports == 0 )); then
+        echo "FAIL: No BlueField host ports found" >&2
+        return 1
+    fi
+    return "$status"
+}
+
+_check_zt_bluefield_firmware() {
+    local image="$1" devices device bdf slot config ro_count status=0
+    local -A dpus=()
+    devices=$(_list_zt_bluefield_pfs) || return 1
+    if [[ -z "$devices" ]]; then
+        echo "FAIL: No BlueField PCI functions found" >&2
+        return 1
+    fi
+
+    # Query the first PCI function of each BlueField device once.
+    while IFS= read -r device; do
+        bdf="${device##*/}"
+        slot="${bdf%.*}"
+        dpus["$slot"]="${dpus[$slot]:-$bdf}"
+    done <<< "$devices"
+
+    for bdf in "${dpus[@]}"; do
+        echo "Checking mstconfig firmware access on BlueField $bdf"
+        if ! config=$(podman run --rm --privileged --network=none \
+            -v /dev:/dev -v /sys:/sys --entrypoint mstconfig "$image" -d "$bdf" query); then
+            echo "FAIL: mstconfig query failed for BlueField $bdf" >&2
+            status=1
+            continue
+        fi
+        if ro_count=$(awk '
+            $1 == "RO" { count++ }
+            $1 == "RO" && $2 == "INTERNAL_CPU_OFFLOAD_ENGINE" && $3 == "ENABLED(0)" { restricted = 1 }
+            END { if (restricted) print count; else exit 1 }
+        ' <<< "$config"); then
+            echo "PASS: BlueField $bdf reports RO INTERNAL_CPU_OFFLOAD_ENGINE ENABLED(0) ($ro_count read-only settings)"
+        else
+            echo "FAIL: BlueField $bdf does not report INTERNAL_CPU_OFFLOAD_ENGINE as read-only and enabled" >&2
+            status=1
+        fi
+    done
+    return "$status"
+}
+
+_run_zt_worker_check() {
+    local check="$1" address="$2" image="$3" remote_command
+    shift 3
+    printf -v remote_command '%q ' sudo -n bash -s -- "$check" "$image"
+    timeout 5m ssh "$@" "core@$address" "$remote_command" <<REMOTE
+set -eo pipefail
+export LC_ALL=C
+shopt -s nullglob
+$(declare -f _list_zt_bluefield_pfs "$check")
+"\$1" "\$2"
+REMOTE
+}
+
+_list_zt_tenant_workers() {
+    local kubeconfig="$1" nodes
+    if [[ ! -s "$kubeconfig" ]]; then
+        log "ERROR" "Tenant kubeconfig is missing: $kubeconfig"
+        return 1
+    fi
+    nodes=$(oc --kubeconfig="$kubeconfig" --request-timeout=30s \
+        get nodes -l '!node-role.kubernetes.io/control-plane' -o json) || return 1
+    jq -er '
+        .items
+        | if length == 0 then
+            error("No worker nodes found in the tenant cluster")
+          else
+            .[] | [.metadata.name, ([.status.addresses[]? | select(.type == "InternalIP") | .address][0] // "")]
+            | @tsv
+          end
+    ' <<< "$nodes"
+}
+
+_verify_zt_tenant_workers() {
+    local check="$1" workers="$2" image="$3" node address status=0
+    shift 3
+    while IFS=$'\t' read -r node address; do
+        if [[ -z "$address" ]]; then
+            log "ERROR" "Tenant worker $node has no InternalIP"
+            status=1
+            continue
+        fi
+        log "INFO" "Checking tenant worker $node ($address)"
+        if _run_zt_worker_check "$check" "$address" "$image" "$@"; then
+            log "INFO" "Tenant worker $node ($address) passed"
+        else
+            log "ERROR" "Tenant worker $node ($address) failed"
+            status=1
+        fi
+    done <<< "$workers"
+    return "$status"
+}
+
+verify_zt_host_ports_restricted() {
+    _verify_zt_tenant_workers _check_zt_bluefield_ports "$@"
+}
+
+verify_zt_host_dpu_config_read_only() {
+    _verify_zt_tenant_workers _check_zt_bluefield_firmware "$@"
+}
+
+verify_zt_host_restriction() (
+    local kubeconfig="${ZT_TENANT_KUBECONFIG:-tenant.kubeconfig}"
+    local image="${ZT_HOST_RESTRICTION_IMAGE:-quay.io/eelgaev/mellanox-x86:2026-07-21}"
+    local workers known_hosts identity check
+    local -a checks=(verify_zt_host_ports_restricted verify_zt_host_dpu_config_read_only)
+    local -a VERIFY_FAILED_STEPS=() VERIFY_PASSED_STEPS=()
+
+    workers=$(_list_zt_tenant_workers "$kubeconfig") || return 1
+    known_hosts=$(mktemp) || return 1
+    trap 'rm -f -- "$known_hosts"' EXIT
+    local -a ssh_options=(-T -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10
+        -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$known_hosts")
+    identity="${SSH_PUBLIC_KEY_FILE:-${SSH_KEY:-}}"
+    identity="${identity/#\~/$HOME}"
+    if [[ "$identity" == *.pub && -r "${identity%.pub}" ]]; then
+        ssh_options+=(-i "${identity%.pub}")
+    fi
+
+    log "INFO" "Starting Zero Trust tenant host restriction verification..."
+    for check in "${checks[@]}"; do
+        verify_invoke "$check" --no-dump-on-failure "$workers" "$image" "${ssh_options[@]}" || true
+    done
+    _verify_finish "${checks[@]}"
+)
+
 _verify_run_steps() {
     VERIFY_FAILED_STEPS=()
     VERIFY_PASSED_STEPS=()
@@ -451,6 +624,10 @@ _verify_run_steps() {
         verify_invoke "$step" || break
     done
 
+    _verify_finish "$@"
+}
+
+_verify_finish() {
     log "INFO" "================================================================================"
     log "INFO" "Verification summary:"
     _verify_print_summary "$@"
@@ -476,8 +653,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         verify-dpudeployment) verify_dpudeployment ;;
         verify-deployment)    verify_deployment ;;
         verify-zt-deployment) verify_zt_deployment ;;
+        verify-zt-host-restriction) verify_zt_host_restriction ;;
         *)
-            echo "Usage: $0 {verify-workers-joined|verify-workers|verify-dpu-nodes|verify-dpu-objects|verify-dpudeployment|verify-deployment|verify-zt-deployment}"
+            echo "Usage: $0 {verify-workers-joined|verify-workers|verify-dpu-nodes|verify-dpu-objects|verify-dpudeployment|verify-deployment|verify-zt-deployment|verify-zt-host-restriction}"
             exit 1
             ;;
     esac
