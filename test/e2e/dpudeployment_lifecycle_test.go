@@ -9,7 +9,6 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -104,7 +103,7 @@ var _ = Describe("TC-DPUD-001: Delete and Recreate DPUDeployment", Label("dpudep
 				}
 			}
 			g.Expect(ready).To(BeTrue(), "DPUDeployment should have Ready=True condition")
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(5 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(5 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("DPUDeployment %s is Ready\n", cfg.DPUDeploymentName)
 	})
@@ -128,7 +127,7 @@ var _ = Describe("TC-DPUD-001: Delete and Recreate DPUDeployment", Label("dpudep
 			g.Expect(readyCount).To(BeNumerically(">=", expectedDPUs),
 				"Expected %d DPUs in Ready phase, got %d (total: %d)",
 				expectedDPUs, readyCount, len(dpuList.Items))
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("All %d DPU objects are in Ready phase\n", expectedDPUs)
 	})
@@ -145,7 +144,7 @@ var _ = Describe("TC-DPUD-001: Delete and Recreate DPUDeployment", Label("dpudep
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(len(readyNodes)).To(BeNumerically(">=", expectedNodes),
 				"Expected at least %d Ready DPU worker nodes, got %d", expectedNodes, len(readyNodes))
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("All %d DPU worker nodes are Ready in hosted cluster\n", expectedNodes)
 	})

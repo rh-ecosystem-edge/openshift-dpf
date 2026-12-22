@@ -6,7 +6,7 @@ These instructions apply to all files under `test/e2e/`.
 
 - Read the root `AGENTS.md`, this file, and [`README.md`](README.md).
 - Find the closest existing test by resource and lifecycle. For example, use `dpuservice_hbn_update_test.go` for a DPUService update and `dpudeployment_selector_scaling_test.go` for an update that must restore shared cluster state.
-- Reuse existing suite helpers and upstream `dpfe2e.Validate*`/`Verify*` functions before adding custom logic.
+- Reuse existing suite helpers before adding custom logic. Do not import `github.com/nvidia/doca-platform/test/e2e`: it is not importable (its shared state lives in `_test.go` files and its API is unexported); add a local helper instead.
 - Treat the management cluster and hosted cluster as separate targets. Use `mgmtClient` for DPF custom resources and `hostedClient` for workload pods and hosted-cluster resources.
 
 ## Suite context
@@ -17,7 +17,6 @@ These instructions apply to all files under `test/e2e/`.
 - `cfg`: test configuration, including `DPFNamespace` and `DPUDeploymentName`.
 - `mgmtClient`/`mgmtClientset`: management-cluster clients.
 - `hostedClient`/`hostedClientset`: hosted-cluster clients.
-- `dpfInput`: DPF state discovered from the live cluster.
 - `dpuHostWorkers`: management-cluster DPU-enabled host workers.
 - `dpuWorkers`: ready DPU workers in the hosted cluster.
 
@@ -47,7 +46,7 @@ Use `AfterAll` for cleanup of shared cluster state in an `Ordered` test. This ke
 - Use `isReady`, `waitForClusterHealth`, `waitForOVNKPodsReady`, and existing discovery helpers where applicable.
 - When testing a generated DPUService, identify it with the DPUDeployment/service labels and compare UIDs captured before the update.
 - When testing a pod restart, capture pod UIDs by node before the change and require a new Ready pod on every expected node afterward.
-- Use `Eventually` for asynchronous controller and pod convergence. Prefer the existing upstream or suite timeout constants over arbitrary short sleeps.
+- Use `Eventually` for asynchronous controller and pod convergence. Prefer the existing suite timeout constants (for example `dpuDeploymentReadyTimeout`) over arbitrary short sleeps.
 - Assert the configuration object, the generated resource status, pod readiness, and final cluster stability when the test changes a service configuration.
 
 ## Validation
