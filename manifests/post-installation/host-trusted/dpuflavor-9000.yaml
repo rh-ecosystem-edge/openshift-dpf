@@ -37,31 +37,32 @@ spec:
         - LINK_TYPE_P2=ETH
   ovs:
     rawConfigScript: |
-      #!/bin/bash
-      set -e
-
-      # This script is executed by dpu-agent during DPU provisioning (the
-      # dpf-ovs.service unit was removed; dpf-hcp-provisioner-operator PR
-      # #418). Do NOT restart openvswitch from this script: by the time
-      # dpu-agent runs it, the DOCA stack already owns p0, and an OVS
-      # restart breaks its re-bind ("could not open network device p0
-      # (File exists)"), which strands the host whose only uplink is p0.
-      # Use --no-wait like the zero-trust flavor; ovs-vswitchd applies
-      # other_config changes without a restart.
       _ovs-vsctl() {
         ovs-vsctl --no-wait --timeout 15 "$@"
       }
 
+      # Remove default OVS configuration on the DPU and ensure no leftovers on the OVS kernel side
+      _ovs-vsctl --if-exists del-br ovsbr1
+      _ovs-vsctl --if-exists del-br ovsbr2
+      ovs-appctl --timeout 15 dpctl/del-dp system@ovs-system || true
+
       _ovs-vsctl set Open_vSwitch . other_config:doca-init=true
       _ovs-vsctl set Open_vSwitch . other_config:dpdk-max-memzones=50000
       _ovs-vsctl set Open_vSwitch . other_config:hw-offload=true
+      _ovs-vsctl set Open_vSwitch . other_config:hw-offload-ct-ipv6-enabled=true
       _ovs-vsctl set Open_vSwitch . other_config:pmd-quiet-idle=true
       _ovs-vsctl set Open_vSwitch . other_config:max-idle=20000
       _ovs-vsctl set Open_vSwitch . other_config:max-revalidator=5000
       _ovs-vsctl set Open_vSwitch . other_config:doca-congestion-threshold=60
       _ovs-vsctl set Open_vSwitch . other_config:flow-limit=500000
       _ovs-vsctl set Open_vSwitch . other_config:hw-offload-ct-unidir-udp-enabled=true
-      _ovs-vsctl --if-exists remove Open_vSwitch . other_config default-datapath-type
+      _ovs-vsctl remove Open_vSwitch . other_config default-datapath-type || true
+
+      # Upstream restarts openvswitch here so doca-init applies deterministically.
+      # On the RHCOS-based DPU OS that restart breaks p0 re-binding ("could not
+      # open network device p0 (File exists)") in both executors; ovs-vswitchd
+      # applies other_config changes without a restart, so we use --no-wait and
+      # skip the restart. See dpf-hcp-provisioner-operator#418/#439.
 
       _ovs-vsctl --may-exist add-br br-sfc
       _ovs-vsctl set bridge br-sfc datapath_type=netdev
@@ -73,7 +74,9 @@ spec:
       _ovs-vsctl --may-exist add-port br-sfc p0
       _ovs-vsctl set Interface p0 type=dpdk
       _ovs-vsctl set Interface p0 mtu_request=9216
+      _ovs-vsctl set Interface p0 options:hw-offload-ct-size=64000
       _ovs-vsctl set Port p0 external_ids:dpf-type=physical
+      _ovs-vsctl set Interface p0 external_ids:hbn_uplink=p0_if
 
       # Activate DOCA for OVNK
       _ovs-vsctl set Open_vSwitch . external-ids:ovn-bridge-datapath-type=netdev
@@ -84,6 +87,7 @@ spec:
       _ovs-vsctl set bridge br-dpu datapath_type=netdev
       _ovs-vsctl set Interface br-dpu mtu_request=9000
       _ovs-vsctl --may-exist add-port br-dpu pf0hpf
+      _ovs-vsctl set Interface pf0hpf mtu_request=9216
       _ovs-vsctl set Interface pf0hpf type=dpdk
 
       # Create OVS bridge (br-ovn) in between the SC managed bridge and OVNK
@@ -96,6 +100,8 @@ spec:
       # Patch br-ovn and br-dpu together
       _ovs-vsctl set Interface pbrovntobrdpu type=patch options:peer=pbrdputobrovn
       _ovs-vsctl set Interface pbrdputobrovn type=patch options:peer=pbrovntobrdpu
+
+      systemctl restart sfc-state-propagation.service || true
 
   # openshift-dpf currently performs all three updates unconditionally via
   # dpu-fw-upgrade.sh (ignition).
