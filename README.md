@@ -73,11 +73,16 @@ address is not listed for any host is reported and is not provisioned.
 
 Zero Trust DPU nodes use a `custom-reboot-script` ConfigMap based on NVIDIA's
 example. The controller creates `<dpunode-name>-script-job` when reboot handling
-is needed. The Job uses `ZT_DPU_REBOOT_IMAGE`, a small image containing Bash and
-`ipmitool`, and performs the requested reset or power cycle through the matching
-physical host BMC: `dpu-node-worker-<N>` uses the `WORKER_<N>_BMC_*` values.
-`PowerCycle` uses `chassis power cycle`; the warm-reset methods use
-`chassis power reset`; and `NoAction` exits without contacting the BMC.
+is needed. The Job uses the `ironic` component from the configured
+`OCP_RELEASE_IMAGE` for Bash and `ipmitool`. The pull spec can reference a
+multi-arch release, including one in a customer mirror. Before a host power
+cycle, the Job gracefully shuts down each DPU Arm OS and waits for the DPU BMC
+to report standby. It then resets or power cycles the physical host through
+its BMC.
+`dpu-node-worker-<N>` uses the `WORKER_<N>_BMC_*` values.
+`PowerCycle`, `SystemLevelReset`, and `SystemReboot` use `chassis power cycle`;
+`FirmwareReset` and `DPUWarmReboot` use `chassis power reset`; and `NoAction`
+exits without contacting the BMC.
 
 With `VERIFY_DEPLOYMENT=true`, `make all-zt` and `make scale-out-zt-dpus` end
 by waiting for every DPU listed in `WORKER_<N>_DPU_BMC_IPS` to reach phase
