@@ -334,6 +334,38 @@ create_tenant_infraenv() {
     }
 }
 
+check_tenant_worker_claims() {
+    local ns inventory host name_var bmc_var mac_var name
+    local bmc mac object address existing_mac conflicts
+    ns="$(zt_tenant_agent_namespace)"
+    if ! inventory="$(oc get baremetalhosts.metal3.io -A -o \
+        'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"|"}{.spec.bmc.address}{"|"}{.spec.bootMACAddress}{"\n"}{end}')"; then
+        log [ERROR] "Could not check existing BareMetalHosts before tenant deployment"
+        return 1
+    fi
+
+    while IFS= read -r host; do
+        name_var="WORKER_${host}_NAME"
+        bmc_var="WORKER_${host}_BMC_IP"
+        mac_var="WORKER_${host}_BOOT_MAC"
+        name="${!name_var:-zt-tenant-worker-${host}}"
+        # Match the address emitted by the worker and tenant BareMetalHost templates.
+        bmc="redfish-virtualmedia+https://${!bmc_var}"
+        mac="${!mac_var}"
+        conflicts=""
+        while IFS='|' read -r object address existing_mac; do
+            [[ "${object}" == "${ns}/${name}" ]] && continue
+            if [[ "${address}" == "${bmc}" || "${existing_mac,,}" == "${mac,,}" ]]; then
+                conflicts+="${conflicts:+, }${object}"
+            fi
+        done <<< "${inventory}"
+        if [[ -n "${conflicts}" ]]; then
+            log [ERROR] "Tenant worker ${ns}/${name} is already registered by BareMetalHost(s): ${conflicts}"
+            return 1
+        fi
+    done < <(list_zero_trust_dpu_hosts)
+}
+
 apply_tenant_bmhs() {
     local ns host i name name_var out
     ns="$(zt_tenant_agent_namespace)"
@@ -342,10 +374,7 @@ apply_tenant_bmhs() {
     i=0
     while IFS= read -r host; do
         name_var="WORKER_${host}_NAME"
-        name="${!name_var}"
-        if [ -z "${name}" ]; then
-            name="zt-tenant-worker-${host}"
-        fi
+        name="${!name_var:-zt-tenant-worker-${host}}"
 
         if oc get bmh -n "${ns}" "${name}" &>/dev/null; then
             log [INFO] "BareMetalHost ${ns}/${name} already exists; skipping"
@@ -532,6 +561,7 @@ deploy_zt_tenant_cluster() {
     mkdir -p "${ZT_TENANT_GENERATED_DIR}"
 
     validate_zt_tenant_configuration || return 1
+    check_tenant_worker_claims || return 1
     wait_for_dpfhcp_provisioner_ready || return 1
 
     ensure_mce_assisted || return 1
