@@ -172,7 +172,7 @@ function deploy_dpf_hcp_provisioner_operator() {
     local manage_dpu_service_templates=true
     if [ "${DPF_DEPLOYMENT_MODE}" = "zero-trust" ]; then
         manage_dpu_service_templates=false
-        log [INFO] "Zero Trust mode: using the local HBN DPUServiceTemplate"
+        log [INFO] "Zero Trust mode: using local ${ZT_DPU_NETWORKING} manifests"
     fi
 
     local -a helm_extra_sets=(
@@ -308,6 +308,12 @@ function create_dpfhcpprovisioner_cr() {
 
     # Process template to generate DPFHCPProvisioner CR
     local cr_file="${GENERATED_DIR}/dpfhcpprovisioner-${HOSTED_CLUSTER_NAME}.yaml"
+    local provisioning_reference=""
+    if [ "${DPF_DEPLOYMENT_MODE}" != "zero-trust" ] || [ "${ZT_DPU_NETWORKING}" != "passthrough" ]; then
+        provisioning_reference="  dpuDeploymentRef:
+    name: dpudeployment
+    namespace: dpf-operator-system"
+    fi
     local machine_os_block=""
     if [ -n "${BLUEFIELD_OCP_IMAGE}" ]; then
         # Template placeholder is on its own line; block includes spec-level indent.
@@ -324,6 +330,7 @@ function create_dpfhcpprovisioner_cr() {
         "<HOSTED_CLUSTER_NAME>" "${HOSTED_CLUSTER_NAME}" \
         "<CLUSTERS_NAMESPACE>" "${CLUSTERS_NAMESPACE}" \
         "<BASE_DOMAIN>" "${BASE_DOMAIN}" \
+        "<DPU_PROVISIONING_REFERENCE>" "${provisioning_reference}" \
         "<ETCD_STORAGE_CLASS>" "${ETCD_STORAGE_CLASS}" \
         "<OCP_RELEASE_IMAGE>" "${OCP_RELEASE_IMAGE}" \
         "<DPFHCPPROVISIONER_PULL_SECRET_NAME>" "${DPFHCPPROVISIONER_PULL_SECRET_NAME}" \

@@ -276,6 +276,13 @@ validate_zero_trust_mode() {
         echo "ERROR: Zero Trust validation requires DPF_DEPLOYMENT_MODE=zero-trust" >&2
         return 1
     fi
+    case "${ZT_DPU_NETWORKING}" in
+        hbn|passthrough) ;;
+        *)
+            echo "ERROR: ZT_DPU_NETWORKING must be hbn or passthrough (got '${ZT_DPU_NETWORKING}')" >&2
+            return 1
+            ;;
+    esac
     if [ "${HYPERSHIFT_INSTALL_METHOD:-}" != "binary" ] &&
        [ "${HYPERSHIFT_INSTALL_METHOD:-}" != "mce" ]; then
         echo "ERROR: Zero Trust installation requires HYPERSHIFT_INSTALL_METHOD=binary or mce (got '${HYPERSHIFT_INSTALL_METHOD:-}')" >&2

@@ -1,0 +1,18 @@
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUSet
+metadata:
+  name: zt-passthrough
+  namespace: dpf-operator-system
+spec:
+  strategy:
+    type: OnDelete
+  dpuNodeSelector:
+    matchLabels:
+      feature.node.kubernetes.io/dpu-enabled: ""
+  dpuTemplate:
+    spec:
+      bfb:
+        name: bf-bundle
+      dpuFlavor: flavor-zt-passthrough
+      nodeEffect:
+        noEffect: true

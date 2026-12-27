@@ -149,6 +149,21 @@ traffic while HBN reconfigures its VXLAN source. Deploy DOCA4 with the new
 pool on a fresh cluster if its existing HBNs still use `loopback-zt44`. The
 two pool names cover the same addresses.
 
+### Zero Trust Passthrough
+
+Use `make all-zt ZT_DPU_NETWORKING=passthrough VERIFY_DEPLOYMENT=true` to
+provision BlueField DPUs in Zero Trust and connect each host PF directly to its
+matching uplink through the DPU service chain (`pf0hpf` to `p0` and `pf1hpf` to `p1`).
+Set `ZT_DPU_NETWORKING=passthrough` in your user environment before generating
+`.env` to use the same configuration for subsequent deployment commands.
+
+Passthrough uses a standalone DPUSet. Use a DPF HCP Provisioner Operator chart
+and image that generate the `bf.cfg` template from `spec.dpuClusterRef`, and a DPF
+image that matches templates by DPUCluster alone. Use a fresh deployment when
+changing from HBN to passthrough. Put each switch uplink on the Layer 2 network
+for the corresponding host PF. For DHCP, that network must reach the DHCP
+server or relay. See the [NVIDIA Zero Trust passthrough reference design](https://networking-docs.nvidia.com/sol/rdg-for-dpf-zero-trust-dpf-zt).
+
 ### Scaling Out Zero Trust DPUs
 
 Add `WORKER_<N>_DPU_BMC_IPS` for each new host to the inputs used to generate

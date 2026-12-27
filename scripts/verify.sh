@@ -367,13 +367,21 @@ verify_zt_dpus() {
     return 1
 }
 
-# Zero Trust always creates the DPUDeployment, so a missing one fails instead of skipping.
+# A missing DPUDeployment is an error for Zero Trust with HBN.
 verify_zt_dpudeployment() {
     if ! oc get dpudeployment -n "$DPF_OPERATOR_NAMESPACE" "$DPU_DEPLOYMENT_NAME" &>/dev/null; then
         log "ERROR" "DPUDeployment ${DPU_DEPLOYMENT_NAME} not found in ${DPF_OPERATOR_NAMESPACE}"
         return 1
     fi
     verify_dpudeployment
+}
+
+verify_zt_passthrough() {
+    log "INFO" "Waiting for the Zero Trust passthrough DPUSet and service chain to be Ready..."
+    _verify_retry "$VERIFY_MAX_RETRIES" "$VERIFY_SLEEP_SECONDS" \
+        oc -n "$DPF_OPERATOR_NAMESPACE" wait --for=condition=Ready --timeout=10s \
+        dpuset.provisioning.dpu.nvidia.com/zt-passthrough \
+        dpuservicechain.svc.dpu.nvidia.com/zt-passthrough
 }
 
 verify_dpudeployment() {
@@ -443,7 +451,11 @@ verify_zt_deployment() {
         return 0
     fi
 
-    _verify_run_steps "${VERIFY_ZT_DEPLOYMENT_STEPS[@]}"
+    if [[ "${ZT_DPU_NETWORKING}" == "passthrough" ]]; then
+        _verify_run_steps verify_zt_dpus verify_zt_passthrough verify_hosted_cluster_stable
+    else
+        _verify_run_steps "${VERIFY_ZT_DEPLOYMENT_STEPS[@]}"
+    fi
 }
 
 _list_zt_bluefield_pfs() {
