@@ -94,11 +94,13 @@ tft:
         # Plugins (optional)
         # ------------------
         # Available plugins:
-        #   - measure_cpu      : Measure CPU usage during test
-        #   - measure_power    : Measure power consumption
-        #   - validate_offload : Verify OvS hardware offload (requires DPU mode)
+        #   - measure_cpu                : Measure CPU usage during test
+        #   - measure_power              : Measure power consumption
+        #   - validate_offload           : Verify OvS hardware offload via ethtool (requires DPU mode)
+        #   - ovs_doca_validate_offload  : Verify OvS hardware offload via OVS counters (requires DPU mode)
         plugins:
-          - ping_mgmt_port
+          - name: ping_mgmt_port
+          - name: ovs_doca_validate_offload
 
         # Secondary Network Configuration (optional)
         # ------------------------------------------
@@ -117,9 +119,8 @@ tft:
 # Path to kubeconfig for the tenant/host cluster
 kubeconfig: __TFT_KUBECONFIG__
 
-# DPU Mode Configuration (optional)
-# ---------------------------------
-# Uncomment the following lines to enable DPU mode with validate_offload plugin:
-#
-# kubeconfig_infra: __TFT_KUBECONFIG_INFRA__
-# dpu_node_host_label: "provisioning.dpu.nvidia.com/host"
+# DPU Mode Configuration
+# -----------------------
+# Required for ovs_doca_validate_offload / validate_offload plugins
+kubeconfig_infra: __TFT_KUBECONFIG_INFRA__
+dpu_node_host_label: "provisioning.dpu.nvidia.com/dpunode-name"

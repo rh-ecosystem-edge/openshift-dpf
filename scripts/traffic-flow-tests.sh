@@ -241,6 +241,18 @@ generate_config() {
         return 1
     fi
     
+    # Resolve hosted cluster kubeconfig (needed for ovs_doca_validate_offload plugin).
+    # ensure_hosted_kubeconfig fetches it from the management cluster secret when
+    # the file does not exist yet (same mechanism verify.sh uses).
+    ensure_hosted_kubeconfig || log "WARN" "Could not obtain hosted cluster kubeconfig"
+    local hosted_kubeconfig_path
+    if [[ -f "${HOSTED_KUBECONFIG}" ]]; then
+        hosted_kubeconfig_path="$(cd "$(dirname "${HOSTED_KUBECONFIG}")" && pwd)/$(basename "${HOSTED_KUBECONFIG}")"
+    else
+        log "WARN" "Hosted cluster kubeconfig not available; ovs_doca_validate_offload plugin will not work"
+        hosted_kubeconfig_path=""
+    fi
+
     log "INFO" "Test configuration:"
     log "INFO" "  Test cases: ${TFT_TEST_CASES}"
     log "INFO" "  Duration: ${TFT_DURATION}s"
@@ -248,10 +260,11 @@ generate_config() {
     log "INFO" "  Server node: ${TFT_SERVER_NODE}"
     log "INFO" "  Client node: ${TFT_CLIENT_NODE}"
     log "INFO" "  Kubeconfig: ${TFT_KUBECONFIG_ABS}"
-    
+    log "INFO" "  Kubeconfig infra: ${hosted_kubeconfig_path:-<not found>}"
+
     # Process template
     cp "${TFT_CONFIG_TEMPLATE}" "${TFT_CONFIG_OUTPUT}"
-    
+
     # Replace placeholders
     sed -i "s|__TFT_TEST_CASES__|${TFT_TEST_CASES}|g" "${TFT_CONFIG_OUTPUT}"
     sed -i "s|__TFT_DURATION__|${TFT_DURATION}|g" "${TFT_CONFIG_OUTPUT}"
@@ -259,7 +272,10 @@ generate_config() {
     sed -i "s|__TFT_SERVER_NODE__|${TFT_SERVER_NODE}|g" "${TFT_CONFIG_OUTPUT}"
     sed -i "s|__TFT_CLIENT_NODE__|${TFT_CLIENT_NODE}|g" "${TFT_CONFIG_OUTPUT}"
     sed -i "s|__TFT_KUBECONFIG__|${TFT_KUBECONFIG_ABS}|g" "${TFT_CONFIG_OUTPUT}"
-    
+
+    # Needed for ovs_doca_validate_offload plugin
+    sed -i "s|__TFT_KUBECONFIG_INFRA__|${hosted_kubeconfig_path}|g" "${TFT_CONFIG_OUTPUT}"
+
     log "INFO" "Configuration generated: ${TFT_CONFIG_OUTPUT}"
 }
 
