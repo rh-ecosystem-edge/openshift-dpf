@@ -476,9 +476,87 @@ _tenant_nodepool_agent_spec_ok() {
     return 0
 }
 
+ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL="openshift-dpf.io/zt-tenant-nodepool"
+
+# The folder can change after validation, so a failed or empty listing stops
+# the run before the NodePool is scaled.
+_tenant_machineconfig_list() {
+    local files
+    files="$(zt_tenant_machineconfig_files)" || {
+        log [ERROR] "Cannot list ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR}'" >&2
+        return 1
+    }
+    if [ -n "${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR:-}" ] && [ -z "${files}" ]; then
+        log [ERROR] "ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR}' has no .yaml/.yml files" >&2
+        return 1
+    fi
+    printf '%s\n' "${files}"
+}
+
+# HyperShift takes MachineConfigs for hosted workers only as ConfigMaps (key
+# "config") in the NodePool's namespace, listed in NodePool spec.config.
+# Each ConfigMap is labelled with its NodePool, and one labelled for another
+# pool (or not labelled) is never replaced: a changed config reboots that
+# pool's workers.
+apply_tenant_machineconfig_configmaps() {
+    local ns="$1" files="$2" np="${ZT_TENANT_NODEPOOL_NAME}" file name existing owner
+    while IFS= read -r file; do
+        [ -n "${file}" ] || continue
+        name="$(zt_tenant_machineconfig_configmap_name "${file}")"
+        existing="$(oc get configmap -n "${ns}" "${name}" --ignore-not-found -o json)" || return 1
+        if [ -n "${existing}" ]; then
+            owner="$(jq -r --arg k "${ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL}" '.metadata.labels[$k] // ""' <<< "${existing}")"
+            if [ "${owner}" != "${np}" ]; then
+                log [ERROR] "ConfigMap ${ns}/${name} exists and does not belong to NodePool ${np} (${ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL}='${owner}'); rename ${file}"
+                return 1
+            fi
+        fi
+        log [INFO] "Creating ConfigMap ${ns}/${name} from ${file}"
+        oc create configmap -n "${ns}" "${name}" --from-file=config="${file}" --dry-run=client -o json | \
+            jq --arg k "${ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL}" --arg v "${np}" '.metadata.labels[$k] = $v' | \
+            oc apply -f - || return 1
+    done <<< "${files}"
+}
+
+_tenant_nodepool_config_json() {
+    local files="$1" file
+    while IFS= read -r file; do
+        [ -n "${file}" ] || continue
+        zt_tenant_machineconfig_configmap_name "${file}"
+    done <<< "${files}" | jq -R '{name: .}' | jq -s .
+}
+
+# Changing an existing NodePool's config rolls it out to running workers, so
+# only report what it does not reference.
+_warn_tenant_nodepool_config_drift() {
+    local np="$1" np_json="$2" want missing
+    want="$(_tenant_nodepool_config_json "$(_tenant_machineconfig_list)")" || return 0
+    missing="$(jq -r --argjson want "${want}" \
+        '[.spec.config[]?.name] as $have | $want[].name | select(. as $n | $have | index($n) | not)' <<< "${np_json}")"
+    if [ -n "${missing}" ]; then
+        log [WARN] "NodePool ${np} exists and does not reference: $(echo "${missing}" | tr '\n' ' ')- left unchanged"
+    fi
+}
+
+# Sets the agent label selector, spec.config and replicas in one patch, so no
+# Agent installs before its config is attached.
+_configure_unscaled_tenant_nodepool() {
+    local ns="$1" base_patch="$2" files patch cfg
+    files="$(_tenant_machineconfig_list)" || return 1
+    apply_tenant_machineconfig_configmaps "${ns}" "${files}" || return 1
+    cfg="$(_tenant_nodepool_config_json "${files}")" || return 1
+    patch="$(jq -n --argjson base "${base_patch}" --argjson cfg "${cfg}" \
+        'if $cfg == [] then $base else $base | .spec.config = $cfg end')" || return 1
+    oc patch nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --type=merge -p "${patch}" || {
+        log [ERROR] "Failed to configure NodePool ${ZT_TENANT_NODEPOOL_NAME} (agent label selector / config / replicas)"
+        return 1
+    }
+}
+
 ensure_tenant_nodepool() {
     local ns="${CLUSTERS_NAMESPACE}"
-    local replicas agent_ns merge_patch
+    local np="${ZT_TENANT_NODEPOOL_NAME}"
+    local replicas agent_ns merge_patch np_json get_err rc
     agent_ns="$(zt_tenant_agent_namespace)"
     replicas="$(list_zero_trust_dpu_hosts | wc -l | tr -d ' ')"
 
@@ -490,29 +568,45 @@ ensure_tenant_nodepool() {
         --argjson replicas "${replicas}" \
         '{spec: {replicas: $replicas, platform: {agent: {agentLabelSelector: {matchLabels: {($lk): $lv}}}}}}')"
 
-    if oc get nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" &>/dev/null; then
-        log [INFO] "NodePool ${ZT_TENANT_NODEPOOL_NAME} exists; setting replicas=${replicas} and agentLabelSelector"
-        oc patch nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --type=merge -p "${merge_patch}" || {
-            log [ERROR] "Failed to patch NodePool ${ZT_TENANT_NODEPOOL_NAME}"
-            return 1
-        }
-    else
-        log [INFO] "Creating NodePool ${ZT_TENANT_NODEPOOL_NAME} (replicas=${replicas}, agent NS ${agent_ns} on HC)"
+    if np_json="$(oc get nodepool -n "${ns}" "${np}" -o json 2>/dev/null)"; then
+        if [ "$(jq -r '.spec.replicas' <<< "${np_json}")" = "0" ]; then
+            # An earlier run created it and stopped before scaling it.
+            log [INFO] "NodePool ${np} exists with 0 replicas; configuring it"
+            _configure_unscaled_tenant_nodepool "${ns}" "${merge_patch}" || return 1
+        else
+            log [INFO] "NodePool ${np} exists; setting replicas=${replicas} and agentLabelSelector"
+            oc patch nodepool -n "${ns}" "${np}" --type=merge -p "${merge_patch}" || {
+                log [ERROR] "Failed to patch NodePool ${np}"
+                return 1
+            }
+            _warn_tenant_nodepool_config_drift "${np}" "${np_json}"
+        fi
+    elif ! get_err="$(oc get nodepool -n "${ns}" "${np}" 2>&1)" && grep -q NotFound <<< "${get_err}"; then
+        # Created empty, then scaled in the same patch that sets spec.config.
+        # InPlace: a later config change reboots the workers; the default,
+        # Replace, reinstalls them.
+        log [INFO] "Creating NodePool ${np} (InPlace, agent NS ${agent_ns} on HC)"
+        rc=0
         hypershift create nodepool agent \
-            --name "${ZT_TENANT_NODEPOOL_NAME}" \
+            --name "${np}" \
             --namespace "${ns}" \
             --cluster-name "${ZT_TENANT_CLUSTER_NAME}" \
-            --replicas "${replicas}" \
+            --replicas 0 \
+            --node-upgrade-type InPlace \
             --release-image "${ZT_TENANT_OCP_RELEASE_IMAGE}" \
-            --arch "${ZT_TENANT_NODEPOOL_ARCH}"
+            --arch "${ZT_TENANT_NODEPOOL_ARCH}" || rc=$?
         _restore_mgmt_kubeconfig
-        oc patch nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --type=merge -p "${merge_patch}" || {
-            log [ERROR] "Failed to configure NodePool ${ZT_TENANT_NODEPOOL_NAME} (agent label selector / replicas)"
+        if [ "${rc}" -ne 0 ]; then
+            log [ERROR] "Failed to create NodePool ${np}"
             return 1
-        }
+        fi
+        _configure_unscaled_tenant_nodepool "${ns}" "${merge_patch}" || return 1
+    else
+        log [ERROR] "Cannot read NodePool ${ns}/${np}: ${get_err}"
+        return 1
     fi
 
-    _tenant_nodepool_agent_spec_ok "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" || return 1
+    _tenant_nodepool_agent_spec_ok "${ns}" "${np}" || return 1
 }
 
 write_tenant_kubeconfig() {

@@ -367,6 +367,53 @@ is_valid_dns_subdomain() {
         [[ "${value}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]
 }
 
+# MachineConfig files for the tenant NodePool, one per line, sorted.
+zt_tenant_machineconfig_files() {
+    local dir="${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR:-}"
+    [ -n "${dir}" ] || return 0
+    find -L "${dir}" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) | LC_ALL=C sort
+}
+
+# ConfigMap that carries one MachineConfig file: <nodepool>-<file name>.
+zt_tenant_machineconfig_configmap_name() {
+    local base
+    base="$(basename "$1")"
+    base="${base%.*}"
+    echo "${ZT_TENANT_NODEPOOL_NAME}-${base}"
+}
+
+_validate_zt_tenant_machineconfigs_dir() {
+    local dir="${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR}" files file name seen=""
+    if [ ! -d "${dir}" ]; then
+        echo "ERROR: ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${dir}' is not a directory" >&2
+        return 1
+    fi
+    files="$(zt_tenant_machineconfig_files)" || {
+        echo "ERROR: cannot list ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${dir}'" >&2
+        return 1
+    }
+    if [ -z "${files}" ]; then
+        echo "ERROR: ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${dir}' has no .yaml/.yml files" >&2
+        return 1
+    fi
+    while IFS= read -r file; do
+        if ! grep -Eq '^kind:[[:space:]]*MachineConfig[[:space:]]*$' "${file}"; then
+            echo "ERROR: ${file} is not a MachineConfig (no top-level 'kind: MachineConfig')" >&2
+            return 1
+        fi
+        name="$(zt_tenant_machineconfig_configmap_name "${file}")"
+        if ! is_valid_dns_subdomain "${name}"; then
+            echo "ERROR: ${file} gives ConfigMap name '${name}', which is not a lowercase DNS name; rename the file" >&2
+            return 1
+        fi
+        if grep -qxF "${name}" <<< "${seen}"; then
+            echo "ERROR: two files in '${dir}' give ConfigMap name '${name}'; rename one" >&2
+            return 1
+        fi
+        seen+="${name}"$'\n'
+    done <<< "${files}"
+}
+
 is_valid_ipv4_cidr() {
     local cidr="$1" prefix
     case "${cidr}" in
@@ -452,6 +499,9 @@ validate_zt_tenant_configuration() {
             return 1
         fi
     done
+    if [ -n "${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR:-}" ]; then
+        _validate_zt_tenant_machineconfigs_dir || return 1
+    fi
     # Label keys may omit the DNS prefix (default here includes one).
     if [[ ! "${ZT_TENANT_AGENT_LABEL_KEY:-}" =~ ^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$ ]]; then
         echo "ERROR: ZT_TENANT_AGENT_LABEL_KEY '${ZT_TENANT_AGENT_LABEL_KEY:-}' must be a valid label key (name or prefix/name, e.g. openshift-dpf.io/zt-tenant-cluster)" >&2
