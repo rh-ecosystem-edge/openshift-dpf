@@ -476,32 +476,61 @@ _tenant_nodepool_agent_spec_ok() {
     return 0
 }
 
+ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL="openshift-dpf.io/zt-tenant-nodepool"
+
+# The folder can change after validation, so a failed or empty listing stops
+# the run before the NodePool is scaled.
+_tenant_machineconfig_list() {
+    local files
+    files="$(zt_tenant_machineconfig_files)" || {
+        log [ERROR] "Cannot list ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR}'" >&2
+        return 1
+    }
+    if [ -n "${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR:-}" ] && [ -z "${files}" ]; then
+        log [ERROR] "ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR}' has no .yaml/.yml files" >&2
+        return 1
+    fi
+    printf '%s\n' "${files}"
+}
+
 # HyperShift takes MachineConfigs for hosted workers only as ConfigMaps (key
 # "config") in the NodePool's namespace, listed in NodePool spec.config.
+# Each ConfigMap is labelled with its NodePool, and one labelled for another
+# pool (or not labelled) is never replaced: a changed config reboots that
+# pool's workers.
 apply_tenant_machineconfig_configmaps() {
-    local ns="$1" file name
+    local ns="$1" files="$2" np="${ZT_TENANT_NODEPOOL_NAME}" file name existing owner
     while IFS= read -r file; do
         [ -n "${file}" ] || continue
         name="$(zt_tenant_machineconfig_configmap_name "${file}")"
+        existing="$(oc get configmap -n "${ns}" "${name}" --ignore-not-found -o json)" || return 1
+        if [ -n "${existing}" ]; then
+            owner="$(jq -r --arg k "${ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL}" '.metadata.labels[$k] // ""' <<< "${existing}")"
+            if [ "${owner}" != "${np}" ]; then
+                log [ERROR] "ConfigMap ${ns}/${name} exists and does not belong to NodePool ${np} (${ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL}='${owner}'); rename ${file}"
+                return 1
+            fi
+        fi
         log [INFO] "Creating ConfigMap ${ns}/${name} from ${file}"
-        oc create configmap -n "${ns}" "${name}" --from-file=config="${file}" \
-            --dry-run=client -o yaml | oc apply -f - || return 1
-    done <<< "$(zt_tenant_machineconfig_files)"
+        oc create configmap -n "${ns}" "${name}" --from-file=config="${file}" --dry-run=client -o json | \
+            jq --arg k "${ZT_TENANT_NODEPOOL_CONFIG_OWNER_LABEL}" --arg v "${np}" '.metadata.labels[$k] = $v' | \
+            oc apply -f - || return 1
+    done <<< "${files}"
 }
 
 _tenant_nodepool_config_json() {
-    local file
+    local files="$1" file
     while IFS= read -r file; do
         [ -n "${file}" ] || continue
         zt_tenant_machineconfig_configmap_name "${file}"
-    done <<< "$(zt_tenant_machineconfig_files)" | jq -R '{name: .}' | jq -s .
+    done <<< "${files}" | jq -R '{name: .}' | jq -s .
 }
 
 # Changing an existing NodePool's config rolls it out to running workers, so
 # only report what it does not reference.
 _warn_tenant_nodepool_config_drift() {
     local np="$1" np_json="$2" want missing
-    want="$(_tenant_nodepool_config_json)"
+    want="$(_tenant_nodepool_config_json "$(_tenant_machineconfig_list)")" || return 0
     missing="$(jq -r --argjson want "${want}" \
         '[.spec.config[]?.name] as $have | $want[].name | select(. as $n | $have | index($n) | not)' <<< "${np_json}")"
     if [ -n "${missing}" ]; then
@@ -512,9 +541,11 @@ _warn_tenant_nodepool_config_drift() {
 # Sets the agent label selector, spec.config and replicas in one patch, so no
 # Agent installs before its config is attached.
 _configure_unscaled_tenant_nodepool() {
-    local ns="$1" base_patch="$2" patch
-    apply_tenant_machineconfig_configmaps "${ns}" || return 1
-    patch="$(jq -n --argjson base "${base_patch}" --argjson cfg "$(_tenant_nodepool_config_json)" \
+    local ns="$1" base_patch="$2" files patch cfg
+    files="$(_tenant_machineconfig_list)" || return 1
+    apply_tenant_machineconfig_configmaps "${ns}" "${files}" || return 1
+    cfg="$(_tenant_nodepool_config_json "${files}")" || return 1
+    patch="$(jq -n --argjson base "${base_patch}" --argjson cfg "${cfg}" \
         'if $cfg == [] then $base else $base | .spec.config = $cfg end')" || return 1
     oc patch nodepool -n "${ns}" "${ZT_TENANT_NODEPOOL_NAME}" --type=merge -p "${patch}" || {
         log [ERROR] "Failed to configure NodePool ${ZT_TENANT_NODEPOOL_NAME} (agent label selector / config / replicas)"

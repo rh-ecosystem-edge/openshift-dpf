@@ -377,7 +377,7 @@ is_valid_dns_subdomain() {
 zt_tenant_machineconfig_files() {
     local dir="${ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR:-}"
     [ -n "${dir}" ] || return 0
-    find "${dir}" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) | LC_ALL=C sort
+    find -L "${dir}" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) | LC_ALL=C sort
 }
 
 # ConfigMap that carries one MachineConfig file: <nodepool>-<file name>.
@@ -394,7 +394,10 @@ _validate_zt_tenant_machineconfigs_dir() {
         echo "ERROR: ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${dir}' is not a directory" >&2
         return 1
     fi
-    files="$(zt_tenant_machineconfig_files)"
+    files="$(zt_tenant_machineconfig_files)" || {
+        echo "ERROR: cannot list ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${dir}'" >&2
+        return 1
+    }
     if [ -z "${files}" ]; then
         echo "ERROR: ZT_TENANT_NODEPOOL_MACHINECONFIGS_DIR '${dir}' has no .yaml/.yml files" >&2
         return 1
