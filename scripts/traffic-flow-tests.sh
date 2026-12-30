@@ -244,7 +244,9 @@ generate_config() {
     # Resolve hosted cluster kubeconfig (needed for ovs_doca_validate_offload plugin).
     # ensure_hosted_kubeconfig fetches it from the management cluster secret when
     # the file does not exist yet (same mechanism verify.sh uses).
-    ensure_hosted_kubeconfig || log "WARN" "Could not obtain hosted cluster kubeconfig"
+    # Use the resolved kubeconfig so the oc command targets the management cluster
+    # even when .env overwrote KUBECONFIG with a path from the hypervisor.
+    KUBECONFIG="${TFT_KUBECONFIG_ABS}" ensure_hosted_kubeconfig || log "WARN" "Could not obtain hosted cluster kubeconfig"
     local hosted_kubeconfig_path
     if [[ -f "${HOSTED_KUBECONFIG}" ]]; then
         hosted_kubeconfig_path="$(cd "$(dirname "${HOSTED_KUBECONFIG}")" && pwd)/$(basename "${HOSTED_KUBECONFIG}")"
@@ -275,6 +277,17 @@ generate_config() {
 
     # Needed for ovs_doca_validate_offload plugin
     sed -i "s|__TFT_KUBECONFIG_INFRA__|${hosted_kubeconfig_path}|g" "${TFT_CONFIG_OUTPUT}"
+
+    # With a single DPU worker the client runs on a master (no DPU), so restrict
+    # the offload plugin to the server side to avoid failing on the client.
+    local dpu_worker_count
+    dpu_worker_count=$(oc get nodes --no-headers -l 'k8s.ovn.org/dpu-host' \
+        --kubeconfig="${TFT_KUBECONFIG_ABS}" 2>/dev/null \
+        | awk '$2 == "Ready"' | wc -l)
+    if [[ "${dpu_worker_count}" -lt 2 ]]; then
+        log "INFO" "Single DPU worker detected; restricting ovs_doca_validate_offload to server node"
+        sed -i '/name: ovs_doca_validate_offload$/a\            node: server' "${TFT_CONFIG_OUTPUT}"
+    fi
 
     log "INFO" "Configuration generated: ${TFT_CONFIG_OUTPUT}"
 }
