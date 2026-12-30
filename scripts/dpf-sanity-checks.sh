@@ -524,32 +524,13 @@ check_hbn_bgp_neighbors "${hosted_kubecfg}"
 result_check_bgp=$?
 test_results_summary+="\n${testcase_title}: $(format_result "${result_check_bgp}")"
 
-echo -e "\nChecking if workload namespace exists on admin cluster, otherwise create it"
-if oc get namespace "${SANITY_TESTS_WORKLOAD_NAMESPACE}" --kubeconfig="${mgmt_kubecfg}" >/dev/null 2>&1; then
-  echo "✅ Namespace '${SANITY_TESTS_WORKLOAD_NAMESPACE}' exists."
-  echo -e "Checking if workload sriov test pods have already been deployed on admin cluster" 
-
-  # Existing namespace: reuse deployed workloads and reconcile their replica counts.
-  echo "Scaling worker workloads to ${dpu_host_worker_count} DPU host worker(s)"
-  if ! oc scale deployment sriov-test-worker sriov-test-worker-hostnetwork \
-    --replicas="${dpu_host_worker_count}" -n "${SANITY_TESTS_WORKLOAD_NAMESPACE}" \
-    --kubeconfig="${mgmt_kubecfg}"; then
-    echo "❌ Failed to scale worker workload deployments."
-    exit 1
-  fi
+echo -e "\nApplying workload manifest (idempotent) with ${dpu_host_worker_count} replica(s)"
+if sed "s/replicas: 2/replicas: ${dpu_host_worker_count}/g" "${SANITY_TESTS_PODS_WORKLOAD_FILE}" \
+  | oc apply -f - --kubeconfig="${mgmt_kubecfg}" >/dev/null 2>&1; then
+  echo "✅ Workload manifest applied successfully."
 else
-  echo "❌ Namespace '${SANITY_TESTS_WORKLOAD_NAMESPACE}' does NOT exist."
-  echo "Creating namespace '${SANITY_TESTS_WORKLOAD_NAMESPACE}' and applying the yaml file '${SANITY_TESTS_PODS_WORKLOAD_FILE}'"
-
-  # Note: the workload.yaml file also creates the workload namesace and resources it needs
-  # New namespace: set replica counts before creating the worker deployments.
-  if sed "s/replicas: 2/replicas: ${dpu_host_worker_count}/g" "${SANITY_TESTS_PODS_WORKLOAD_FILE}" \
-    | oc apply -f - --kubeconfig="${mgmt_kubecfg}" >/dev/null 2>&1; then
-    echo "✅ Namespace '${SANITY_TESTS_WORKLOAD_NAMESPACE}' and workload.yaml file applied successfully."
-  else
-    echo "❌ Failed to create namespace '${SANITY_TESTS_WORKLOAD_NAMESPACE}' and applying '${SANITY_TESTS_PODS_WORKLOAD_FILE}' file."
-    exit 1
-  fi
+  echo "❌ Failed to apply workload manifest '${SANITY_TESTS_PODS_WORKLOAD_FILE}'."
+  exit 1
 fi
 
 echo "Waiting up to 5 mins for workload deployments to finish rolling out..."
