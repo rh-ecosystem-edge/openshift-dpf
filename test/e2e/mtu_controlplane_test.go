@@ -9,7 +9,6 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -194,8 +193,8 @@ var _ = Describe("TC-MTU-003: Change ControlplaneMTU Before DPUDeployment", Labe
 func getControlPlaneMTU() (int, bool, bool, error) {
 	dpfConfig := &operatorv1.DPFOperatorConfig{}
 	if err := mgmtClient.Get(ctx, client.ObjectKey{
-		Namespace: dpfe2e.DPFOperatorSystemNamespace,
-		Name:      dpfe2e.ConfigName,
+		Namespace: cfg.DPFNamespace,
+		Name:      dpfOperatorConfigName,
 	}, dpfConfig); err != nil {
 		return 0, false, false, fmt.Errorf("getting DPFOperatorConfig: %w", err)
 	}
@@ -213,8 +212,8 @@ func getControlPlaneMTU() (int, bool, bool, error) {
 func patchControlPlaneMTU(mtu int) error {
 	dpfConfig := &operatorv1.DPFOperatorConfig{}
 	if err := mgmtClient.Get(ctx, client.ObjectKey{
-		Namespace: dpfe2e.DPFOperatorSystemNamespace,
-		Name:      dpfe2e.ConfigName,
+		Namespace: cfg.DPFNamespace,
+		Name:      dpfOperatorConfigName,
 	}, dpfConfig); err != nil {
 		return fmt.Errorf("getting DPFOperatorConfig: %w", err)
 	}
@@ -236,8 +235,8 @@ func patchControlPlaneMTU(mtu int) error {
 func restoreControlPlaneMTU(mtu int, networkingWasNil, controlPlaneMTUWasNil bool) error {
 	dpfConfig := &operatorv1.DPFOperatorConfig{}
 	if err := mgmtClient.Get(ctx, client.ObjectKey{
-		Namespace: dpfe2e.DPFOperatorSystemNamespace,
-		Name:      dpfe2e.ConfigName,
+		Namespace: cfg.DPFNamespace,
+		Name:      dpfOperatorConfigName,
 	}, dpfConfig); err != nil {
 		return fmt.Errorf("getting DPFOperatorConfig: %w", err)
 	}

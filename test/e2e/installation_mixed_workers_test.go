@@ -12,8 +12,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
-
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -39,7 +37,7 @@ var _ = Describe("TC-INST-003: Validate DPF on OCP Operates a Cluster with a Mix
 	)
 
 	BeforeAll(func() {
-		if dpfInput.NumberOfDPUNodes == 0 {
+		if len(dpuHostWorkers) == 0 {
 			Skip("No DPU nodes available, skipping TC-INST-003")
 		}
 
@@ -160,7 +158,7 @@ var _ = Describe("TC-INST-003: Validate DPF on OCP Operates a Cluster with a Mix
 			dpuDeployment := getDPUDeployment()
 			g.Expect(isReady(dpuDeployment.Status.Conditions)).To(BeTrue(),
 				"DPUDeployment must be Ready before mixed-worker cluster validation")
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(5 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
 	It("should have DPU objects provisioned only on DPU-enabled nodes", func() {

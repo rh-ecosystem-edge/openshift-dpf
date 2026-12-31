@@ -7,7 +7,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,7 +70,7 @@ var _ = Describe("TC-DPUD-006: A DPUDeployment Can Scale DPUs Up and Down Based 
 			Eventually(func(g Gomega) {
 				g.Expect(isReady(getDPUDeployment().Status.Conditions)).To(BeTrue(),
 					"AfterAll: DPUDeployment should be Ready after label restoration")
-			}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+			}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 			waitForClusterHealthAfterDPUReprovisioning()
 		})
@@ -215,7 +214,7 @@ var _ = Describe("TC-DPUD-006: A DPUDeployment Can Scale DPUs Up and Down Based 
 						"DPU %s should return to DPUReady after scale-up, got %s",
 						dpuName, dpu.Status.Phase)
 				}
-			}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+			}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 			GinkgoWriter.Printf("All affected DPUs returned to DPUReady phase after scale-up\n")
 		})
@@ -225,7 +224,7 @@ var _ = Describe("TC-DPUD-006: A DPUDeployment Can Scale DPUs Up and Down Based 
 				dpuDeployment := getDPUDeployment()
 				g.Expect(isReady(dpuDeployment.Status.Conditions)).To(BeTrue(),
 					"DPUDeployment should return to Ready state after label restoration")
-			}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+			}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 		})
 
 		// ── Post-scaling assertions ─────────────────────────────────────────────────

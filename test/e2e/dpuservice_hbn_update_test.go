@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -63,7 +62,7 @@ var _ = Describe("TC-SVC-001: Update HBN DPUService", Label("dpuservice", "updat
 	)
 
 	BeforeAll(func() {
-		if dpfInput.NumberOfDPUNodes == 0 {
+		if len(dpuHostWorkers) == 0 {
 			Skip("No DPU nodes available — skipping TC-SVC-001")
 		}
 
@@ -301,7 +300,7 @@ func waitForHBNDPUServicesRolled(preUIDs map[types.UID]bool) {
 			g.Expect(isReady(svc.Status.Conditions)).To(BeTrue(),
 				"HBN DPUService %s should be Ready after rolling update", svc.Name)
 		}
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
+	}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(10 * time.Second).Should(Succeed())
 
 	GinkgoWriter.Printf("HBN DPUService rolling update complete\n")
 }

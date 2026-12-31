@@ -9,7 +9,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -206,7 +205,7 @@ var _ = Describe("TC-DPUD-002: DPUDeployment Update - Change BFB", Label("dpudep
 			g.Expect(readyCount).To(BeNumerically(">=", expectedDPUs),
 				"expected %d DPUs Ready, got %d (total: %d)",
 				expectedDPUs, readyCount, len(dpuList.Items))
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("All %d DPUs reprovisioned and Ready with BFB %s\n", expectedDPUs, newBFBName)
 	})
@@ -219,7 +218,7 @@ var _ = Describe("TC-DPUD-002: DPUDeployment Update - Change BFB", Label("dpudep
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(len(readyNodes)).To(BeNumerically(">=", expectedNodes),
 				"expected at least %d Ready DPU worker nodes, got %d", expectedNodes, len(readyNodes))
-		}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
+		}).WithTimeout(dpuDeploymentReadyTimeout).WithPolling(30 * time.Second).Should(Succeed())
 
 		GinkgoWriter.Printf("All %d DPU worker nodes Ready in hosted cluster\n", expectedNodes)
 	})

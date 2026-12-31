@@ -7,7 +7,6 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	dpfe2e "github.com/nvidia/doca-platform/test/e2e"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -266,7 +265,7 @@ func waitForDPUResourcesReady(expectedDPUs int) {
 	By(fmt.Sprintf("Waiting for %d DPU resources to be Ready", expectedDPUs))
 	Eventually(func() string {
 		return dpuResourcesReadinessFailure(expectedDPUs)
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).
+	}).WithTimeout(dpuDeploymentReadyTimeout).
 		WithPolling(30 * time.Second).Should(BeEmpty())
 }
 
@@ -274,7 +273,7 @@ func waitForDPUDeploymentReady() {
 	By(fmt.Sprintf("Waiting for DPUDeployment %s to be Ready", cfg.DPUDeploymentName))
 	Eventually(func() string {
 		return dpuDeploymentReadinessFailure()
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).
+	}).WithTimeout(dpuDeploymentReadyTimeout).
 		WithPolling(30 * time.Second).Should(BeEmpty())
 }
 
@@ -287,7 +286,7 @@ func waitForHostedDPUWorkersReady(expectedNodes int) []corev1.Node {
 			readyNodes = nodes
 		}
 		return failure
-	}).WithTimeout(dpfe2e.DPUDeploymentReadyTimeout).
+	}).WithTimeout(dpuDeploymentReadyTimeout).
 		WithPolling(30 * time.Second).Should(BeEmpty())
 
 	// Refresh the suite-level view after reprovisioning so later tests do not
