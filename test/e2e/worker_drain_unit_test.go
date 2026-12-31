@@ -66,6 +66,8 @@ func TestSelectWorkerDrainTarget(t *testing.T) {
 	}
 }
 
+// TestDrainWorkloadDiscoveryDiagnostics exercises workload discovery in the configured namespace.
+// It fails if Ready pods are miscounted or missing and unready workloads lose their diagnostics.
 func TestDrainWorkloadDiscoveryDiagnostics(t *testing.T) {
 	ready := readyWorkloadPod("arbitrary-deployment-78d", "original", "worker-test")
 	pending := ready.DeepCopy()
@@ -87,7 +89,7 @@ func TestDrainWorkloadDiscoveryDiagnostics(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithObjects(test.objects...).Build()
-			pods, err := readyDrainWorkloads(t.Context(), c, "custom-workload")
+			pods, err := readyDrainWorkloads(t.Context(), c, "custom-workload", true)
 			if test.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 					t.Fatalf("want %q, got %v", test.wantErr, err)
@@ -144,7 +146,9 @@ func readyWorkloadPod(name string, uid types.UID, node string) *corev1.Pod {
 	}
 }
 
-func TestRestoreWorkerSchedulability(t *testing.T) {
+// TestRestoreDrainNodeSchedulability exercises repeated uncordon requests and a replacement node.
+// It fails if the original node stays cordoned or the replacement is uncordoned.
+func TestRestoreDrainNodeSchedulability(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		liveUID types.UID
@@ -161,7 +165,7 @@ func TestRestoreWorkerSchedulability(t *testing.T) {
 			c := fake.NewClientBuilder().WithObjects(live).Build()
 
 			for range 2 {
-				err := restoreWorkerSchedulability(t.Context(), c, original)
+				err := utils.RestoreDrainNodeSchedulability(t.Context(), c, original)
 				if (err != nil) != test.wantErr {
 					t.Fatalf("restore: got %v, want error=%t", err, test.wantErr)
 				}

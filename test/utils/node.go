@@ -3,9 +3,17 @@ package utils
 import (
 	"context"
 	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/kubectl/pkg/drain"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -88,8 +96,8 @@ func GetReadyNodeCount(ctx context.Context, c client.Client, matchLabels map[str
 	return len(nodes), nil
 }
 
-// SetNodeUnschedulable changes schedulability using the caller's Node snapshot
-// as an optimistic lock, so a stale snapshot cannot change a replacement Node.
+// SetNodeUnschedulable changes schedulability using an optimistic lock on the caller's Node snapshot.
+// It returns an error when the patch fails or the snapshot is stale.
 func SetNodeUnschedulable(ctx context.Context, c client.Client, node *corev1.Node, unschedulable bool) error {
 	if node.Spec.Unschedulable == unschedulable {
 		return nil
@@ -103,7 +111,76 @@ func SetNodeUnschedulable(ctx context.Context, c client.Client, node *corev1.Nod
 	return nil
 }
 
+// CheckDrainNodeState verifies that the original node is Ready and has the requested schedulability.
+// It returns an error for an API failure, a changed UID, or an unexpected node state.
+func CheckDrainNodeState(ctx context.Context, c client.Client, original *corev1.Node, unschedulable bool) error {
+	node, err := GetNodeWithUID(ctx, c, original)
+	if err != nil {
+		return err
+	}
+	if !IsNodeReady(*node) || node.Spec.Unschedulable != unschedulable {
+		return fmt.Errorf("node %s has Ready=%t unschedulable=%t, want Ready=true unschedulable=%t",
+			node.Name, IsNodeReady(*node), node.Spec.Unschedulable, unschedulable)
+	}
+	return nil
+}
+
+// DrainCordonedNode uses graceful eviction to drain a cordoned node while retaining DaemonSet pods.
+// It returns an error if the drain cannot complete within the given timeout.
+func DrainCordonedNode(ctx context.Context, c kubernetes.Interface, nodeName string, timeout time.Duration, output io.Writer) error {
+	drainCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return DrainNode(drainCtx, nodeName, drain.Helper{
+		Client:               c,
+		IgnoreAllDaemonSets:  true,
+		Force:                true,
+		DeleteEmptyDirData:   true,
+		GracePeriodSeconds:   -1,
+		Timeout:              timeout,
+		EvictErrorRetryDelay: 5 * time.Second,
+		Out:                  output,
+		ErrOut:               output,
+	})
+}
+
+// GetNodeWithUID refreshes the saved Node snapshot by name.
+// It returns the current Node or an error if it cannot be read or its UID has changed.
+func GetNodeWithUID(ctx context.Context, c client.Client, original *corev1.Node) (*corev1.Node, error) {
+	node := &corev1.Node{}
+	if err := c.Get(ctx, client.ObjectKey{Name: original.Name}, node); err != nil {
+		return nil, fmt.Errorf("read node %s: %w", original.Name, err)
+	}
+	if node.UID != original.UID {
+		return nil, fmt.Errorf("node %s changed identity from UID %s to %s", node.Name, original.UID, node.UID)
+	}
+	return node, nil
+}
+
+// RestoreDrainNodeSchedulability uncordons the original node and verifies the result.
+// It returns nil if that node is schedulable, or an error if restoration fails or the UID changes.
+func RestoreDrainNodeSchedulability(ctx context.Context, c client.Client, original *corev1.Node) error {
+	node, err := GetNodeWithUID(ctx, c, original)
+	if err != nil {
+		return err
+	}
+	if !node.Spec.Unschedulable {
+		return nil
+	}
+	if err := SetNodeUnschedulable(ctx, c, node, false); err != nil {
+		return err
+	}
+	node, err = GetNodeWithUID(ctx, c, original)
+	if err != nil {
+		return err
+	}
+	if node.Spec.Unschedulable {
+		return fmt.Errorf("node %s is still unschedulable after uncordon", node.Name)
+	}
+	return nil
+}
+
 // DrainNode evicts eligible pods from a cordoned node using the caller's drain policy.
+// It retries connection resets within ctx and only reselects pods from the original drain.
 func DrainNode(ctx context.Context, nodeName string, helper drain.Helper) error {
 	helper.Ctx = ctx
 	if helper.DisableEviction {
@@ -112,15 +189,56 @@ func DrainNode(ctx context.Context, nodeName string, helper drain.Helper) error 
 	if err := RequirePodEviction(helper.Client); err != nil {
 		return fmt.Errorf("drain node %s: %w", nodeName, err)
 	}
-	if err := drain.RunNodeDrain(&helper, nodeName); err != nil {
-		return fmt.Errorf("drain node %s within %s: %w", nodeName, helper.Timeout, err)
+	var originalUIDs map[types.UID]bool
+	for {
+		list, errs := helper.GetPodsForDeletion(nodeName)
+		var err error = utilerrors.NewAggregate(errs)
+		if err == nil {
+			pods := list.Pods()
+			if originalUIDs == nil {
+				if warnings := list.Warnings(); warnings != "" {
+					fmt.Fprintf(helper.ErrOut, "WARNING: %s\n", warnings)
+				}
+				originalUIDs = make(map[types.UID]bool, len(pods))
+				for _, pod := range pods {
+					originalUIDs[pod.UID] = true
+				}
+			} else {
+				// Controllers can bind replacements back to a cordoned node.
+				pods = slices.DeleteFunc(pods, func(pod corev1.Pod) bool { return !originalUIDs[pod.UID] })
+			}
+			err = helper.DeleteOrEvictPods(pods)
+		}
+		if err == nil {
+			return nil
+		}
+		if !isDrainConnectionReset(err) {
+			return fmt.Errorf("drain node %s within %s: %w", nodeName, helper.Timeout, err)
+		}
+		fmt.Fprintf(helper.ErrOut, "Retrying drain on %s after an API connection reset: %v\n", nodeName, err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("drain node %s: %w after API connection reset: %v", nodeName, ctx.Err(), err)
+		case <-time.After(helper.EvictErrorRetryDelay):
+		}
 	}
-	// Controllers can bind replacement infrastructure pods back to the cordoned node.
-	// RunNodeDrain waits for the UIDs it originally selected to disappear.
-	return nil
+}
+
+func isDrainConnectionReset(err error) bool {
+	if aggregate, ok := err.(utilerrors.Aggregate); ok {
+		for _, cause := range aggregate.Errors() {
+			if !isDrainConnectionReset(cause) {
+				return false
+			}
+		}
+		return true
+	}
+	// Kubectl drain formats eviction and pod read errors without preserving their causes.
+	return utilnet.IsConnectionReset(err) || strings.HasSuffix(err.Error(), ": "+syscall.ECONNRESET.Error())
 }
 
 // RequirePodEviction verifies that the server advertises policy/v1 pod eviction.
+// It returns an error if discovery fails or the server lacks the required API.
 func RequirePodEviction(c kubernetes.Interface) error {
 	version, err := drain.CheckEvictionSupport(c)
 	if err != nil {
