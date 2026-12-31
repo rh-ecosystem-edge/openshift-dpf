@@ -341,6 +341,7 @@ if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
     # Compatibility default for .env files generated before deployment profiles
     # were introduced.
     DPF_DEPLOYMENT_MODE=${DPF_DEPLOYMENT_MODE:-host-trusted}
+    ZT_DPU_NETWORKING=${ZT_DPU_NETWORKING:-hbn}
 
     # Zero Trust labels DPUNode resources directly and does not use NFD.
     # Keep DISABLE_NFD as the single switch used by all NFD lifecycle stages.

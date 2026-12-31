@@ -1,0 +1,27 @@
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceChain
+metadata:
+  name: zt-passthrough
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      template:
+        spec:
+          switches:
+            - serviceMTU: <NODES_MTU>
+              ports:
+                - serviceInterface:
+                    matchLabels:
+                      interface: p0
+                - serviceInterface:
+                    matchLabels:
+                      interface: pf0hpf
+            - serviceMTU: <NODES_MTU>
+              ports:
+                - serviceInterface:
+                    matchLabels:
+                      interface: p1
+                - serviceInterface:
+                    matchLabels:
+                      interface: pf1hpf

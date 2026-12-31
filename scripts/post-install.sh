@@ -14,6 +14,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/cluster.sh"
 GENERATED_DIR=${GENERATED_DIR:-"$MANIFESTS_DIR/generated"}
 GENERATED_POST_INSTALL_DIR="${GENERATED_DIR}/post-install"
 GENERATED_ZT_SERVICE_DIR="${GENERATED_DIR}/zero-trust-services"
+ZT_PASSTHROUGH_TEMPLATES="${ZERO_TRUST_POST_INSTALL_DIR}/passthrough"
 OBSERVABILITY_DIR="${MANIFESTS_DIR}/observability"
 
 source "$(dirname "${BASH_SOURCE[0]}")/enable-argus.sh"
@@ -43,11 +44,28 @@ HOST_TRUSTED_SPECIAL_FILES=(
 )
 
 function prepare_zero_trust_provisioning_manifests() {
-    log [INFO] "Preparing Zero Trust DPUFlavor, BFB, and DPUDeployment manifests..."
+    log [INFO] "Preparing Zero Trust ${ZT_DPU_NETWORKING} provisioning manifests..."
+
+    local flavor_name=flavor-zt hbn_ovs_config=""
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        flavor_name=flavor-zt-passthrough
+    else
+        hbn_ovs_config=$(cat <<'EOF'
+      _ovs-vsctl set Interface p0 external_ids:hbn_uplink=p0_if
+      _ovs-vsctl set Interface p1 external_ids:hbn_uplink=p1_if
+      _ovs-vsctl --if-exists del-br br-hbn
+      _ovs-vsctl --may-exist add-br br-hbn
+      _ovs-vsctl set bridge br-hbn datapath_type=netdev
+      _ovs-vsctl set bridge br-hbn fail_mode=secure
+EOF
+        )
+    fi
 
     update_file_multi_replace \
         "${ZERO_TRUST_POST_INSTALL_DIR}/dpuflavor.yaml" \
         "${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml" \
+        "<DPU_FLAVOR_NAME>" "${flavor_name}" \
+        "<HBN_OVS_CONFIG>" "${hbn_ovs_config}" \
         "<NUM_VFS>" "${NUM_VFS}"
 
     resolve_bfb_versions || return 1
@@ -60,10 +78,14 @@ function prepare_zero_trust_provisioning_manifests() {
         "<BFB_DOCA_VERSION>" "${BFB_VERSIONS[2]}" \
         "<BFB_UEFI_VERSION>" "${BFB_VERSIONS[3]}"
 
-    update_file_multi_replace \
-        "${ZERO_TRUST_POST_INSTALL_DIR}/dpudeployment.yaml" \
-        "${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml" \
-        "<NODES_MTU>" "${NODES_MTU}"
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        cp "${ZT_PASSTHROUGH_TEMPLATES}/dpuset.yaml" "${GENERATED_POST_INSTALL_DIR}/dpuset.yaml"
+    else
+        update_file_multi_replace \
+            "${ZERO_TRUST_POST_INSTALL_DIR}/dpudeployment.yaml" \
+            "${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml" \
+            "<NODES_MTU>" "${NODES_MTU}"
+    fi
 
     log [INFO] "Zero Trust provisioning manifests prepared successfully"
 }
@@ -97,6 +119,20 @@ function prepare_zero_trust_service_manifests() {
     # Keep Zero Trust service outputs isolated from the trusted post-install set.
     find "${GENERATED_ZT_SERVICE_DIR}" -maxdepth 1 -type f -name "*.yaml" -delete
 
+    cp "${COMMON_POST_INSTALL_DIR}/dpu-services-scc.yaml" "${GENERATED_ZT_SERVICE_DIR}/dpu-services-scc.yaml"
+
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        cp "${ZT_PASSTHROUGH_TEMPLATES}/dpuserviceinterface.yaml" \
+            "${GENERATED_ZT_SERVICE_DIR}/dpuserviceinterface-zero-trust.yaml"
+        update_file_multi_replace \
+            "${ZT_PASSTHROUGH_TEMPLATES}/dpuservicechain.yaml" \
+            "${GENERATED_ZT_SERVICE_DIR}/dpuservicechain-passthrough.yaml" \
+            "<NODES_MTU>" "${NODES_MTU}"
+        return
+    fi
+
+    cp "${ZERO_TRUST_POST_INSTALL_DIR}/dpuserviceinterface.yaml" \
+        "${GENERATED_ZT_SERVICE_DIR}/dpuserviceinterface-zero-trust.yaml"
     get_kubeconfig
 
     local dpu_values=""
@@ -152,18 +188,8 @@ function prepare_zero_trust_service_manifests() {
         "<HBN_LOOPBACK_POOL_NAME>" "${loopback_pool_name}" \
         "<DPU_VALUES>" "${dpu_values}"
 
-    local manifest
-    for manifest in \
-        dpuserviceinterface \
-        dpuservicenad; do
-        update_file_multi_replace \
-            "${ZERO_TRUST_POST_INSTALL_DIR}/${manifest}.yaml" \
-            "${GENERATED_ZT_SERVICE_DIR}/${manifest}-zero-trust.yaml"
-    done
-
-    update_file_multi_replace \
-        "${COMMON_POST_INSTALL_DIR}/dpu-services-scc.yaml" \
-        "${GENERATED_ZT_SERVICE_DIR}/dpu-services-scc.yaml"
+    cp "${ZERO_TRUST_POST_INSTALL_DIR}/dpuservicenad.yaml" \
+        "${GENERATED_ZT_SERVICE_DIR}/dpuservicenad-zero-trust.yaml"
 
     log [INFO] "Zero Trust DPU service manifests prepared successfully"
 }
@@ -214,9 +240,12 @@ function verify_zero_trust_dpudeployment_created() {
 function apply_zero_trust_provisioning_manifests() {
     local flavor_manifest="${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml"
     local bfb_manifest="${GENERATED_POST_INSTALL_DIR}/bfb.yaml"
-    local deployment_manifest="${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml"
+    local provisioning_manifest="${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml"
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        provisioning_manifest="${GENERATED_POST_INSTALL_DIR}/dpuset.yaml"
+    fi
 
-    for manifest in "${flavor_manifest}" "${bfb_manifest}" "${deployment_manifest}"; do
+    for manifest in "${flavor_manifest}" "${bfb_manifest}" "${provisioning_manifest}"; do
         if [ ! -f "${manifest}" ]; then
             log [ERROR] "Zero Trust provisioning manifest not found: ${manifest}"
             return 1
@@ -236,9 +265,11 @@ function apply_zero_trust_provisioning_manifests() {
         return 1
     fi
 
-    log [INFO] "Applying Zero Trust DPUDeployment..."
-    apply_manifest "${deployment_manifest}" true
-    verify_zero_trust_dpudeployment_created
+    log [INFO] "Applying ${provisioning_manifest##*/}..."
+    apply_manifest "${provisioning_manifest}" true
+    if [ "${ZT_DPU_NETWORKING}" = "hbn" ]; then
+        verify_zero_trust_dpudeployment_created
+    fi
     wait_for_dpfhcp_provisioner_ready
 
     log [INFO] "Zero Trust DPU provisioning resources applied successfully"
@@ -343,12 +374,20 @@ function apply_zero_trust_service_manifests() {
 
     get_kubeconfig
 
-    local manifests=(
-        "${GENERATED_ZT_SERVICE_DIR}/dpuservicetemplate-zero-trust.yaml"
-        "${GENERATED_ZT_SERVICE_DIR}/dpuserviceinterface-zero-trust.yaml"
-        "${GENERATED_ZT_SERVICE_DIR}/dpuservicenad-zero-trust.yaml"
-        "${GENERATED_ZT_SERVICE_DIR}/dpuserviceipam-zero-trust.yaml"
-    )
+    local manifests
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        manifests=(
+            "${GENERATED_ZT_SERVICE_DIR}/dpuserviceinterface-zero-trust.yaml"
+            "${GENERATED_ZT_SERVICE_DIR}/dpuservicechain-passthrough.yaml"
+        )
+    else
+        manifests=(
+            "${GENERATED_ZT_SERVICE_DIR}/dpuservicetemplate-zero-trust.yaml"
+            "${GENERATED_ZT_SERVICE_DIR}/dpuserviceinterface-zero-trust.yaml"
+            "${GENERATED_ZT_SERVICE_DIR}/dpuservicenad-zero-trust.yaml"
+            "${GENERATED_ZT_SERVICE_DIR}/dpuserviceipam-zero-trust.yaml"
+        )
+    fi
     local manifest
     for manifest in "${manifests[@]}"; do
         if [ ! -f "${manifest}" ]; then
@@ -359,8 +398,15 @@ function apply_zero_trust_service_manifests() {
         retry 5 30 apply_manifest "${manifest}" true
     done
 
-    wait_for_zero_trust_service_reconciliation
+    if [ "${ZT_DPU_NETWORKING}" = "hbn" ]; then
+        wait_for_zero_trust_service_reconciliation
+    fi
     apply_zero_trust_hosted_cluster_authorization
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        log [INFO] "Waiting for the Zero Trust passthrough chain..."
+        retry 120 10 oc wait --for=condition=Ready --timeout=10s -n dpf-operator-system \
+            dpuservicechain.svc.dpu.nvidia.com/zt-passthrough
+    fi
     log [INFO] "Zero Trust DPU services and authorization completed successfully"
     print_zero_trust_dpu_provisioning_instructions
 }
@@ -369,6 +415,9 @@ function update_zero_trust_hbn_configuration() {
     if [ "${DPF_DEPLOYMENT_MODE}" != "zero-trust" ]; then
         log [ERROR] "Zero Trust HBN configuration requires DPF_DEPLOYMENT_MODE=zero-trust"
         return 1
+    fi
+    if [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        return 0
     fi
 
     get_kubeconfig
@@ -847,6 +896,11 @@ function undeploy_dpu_services() {
 
     get_kubeconfig
 
+    if [ -f "${GENERATED_POST_INSTALL_DIR}/dpuset.yaml" ]; then
+        log "INFO" "Deleting the Zero Trust passthrough DPUSet..."
+        oc delete -f "${GENERATED_POST_INSTALL_DIR}/dpuset.yaml" --ignore-not-found --timeout=600s || return 1
+    fi
+
     # Delete ZT-specific resources if the directory exists
     if [ -d "${GENERATED_ZT_SERVICE_DIR}" ]; then
         log "INFO" "Deleting zero-trust service manifests..."
@@ -894,7 +948,7 @@ function undeploy_dpu_services() {
                 local filename
                 filename=$(basename "$file")
                 # Skip SCC (handled above with hosted kubeconfig) and already-deleted dpudeployment
-                if [[ "${filename}" != "dpu-services-scc.yaml" && "${filename}" != "dpudeployment.yaml" ]]; then
+                if [[ "${filename}" != "dpu-services-scc.yaml" && "${filename}" != "dpudeployment.yaml" && "${filename}" != "dpuset.yaml" ]]; then
                     log "INFO" "Deleting resources from ${filename}..."
                     oc delete -f "$file" --ignore-not-found --timeout=60s || {
                         log "WARN" "Failed to delete resources from ${filename}"
@@ -967,7 +1021,11 @@ function redeploy() {
     get_kubeconfig
 
     log [INFO] "Deleting existing manifests..."
-    oc delete -f "${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml" || true
+    if [ "${DPF_DEPLOYMENT_MODE}" = "zero-trust" ] && [ "${ZT_DPU_NETWORKING}" = "passthrough" ]; then
+        oc delete -f "${GENERATED_POST_INSTALL_DIR}/dpuset.yaml" --ignore-not-found --timeout=600s || return 1
+    else
+        oc delete -f "${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml" || true
+    fi
     oc delete -f "${GENERATED_POST_INSTALL_DIR}/bfb.yaml" || true
 
     # wait till all dpu are removed
