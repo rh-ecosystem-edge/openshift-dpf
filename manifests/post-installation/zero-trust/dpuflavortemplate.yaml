@@ -1,0 +1,138 @@
+# DPUFlavorTemplate for the Zero Trust DPU flavor.
+#
+# This is the default flavor source for the Zero Trust DPUDeployment. With no
+# DPUDevice values it renders the same spec as dpuflavor.yaml. To use static
+# OOB, set DPUDevice.spec.values.oobNetwork.static on each discovered DPUDevice:
+#
+#   spec:
+#     values:
+#       oobNetwork:
+#         static:
+#           ip: 192.0.2.150
+#           prefixLength: 24
+#           gateway: 192.0.2.1
+#           nameservers:
+#             addresses:
+#               - 192.0.2.53
+#
+# See docs/user-guide/zero-trust-static-oob.md.
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUFlavorTemplate
+metadata:
+  name: flavor-zt-template
+  namespace: dpf-operator-system
+spec:
+  template: |
+    metadata:
+      annotations:
+        provisioning.dpu.nvidia.com/skip-bfcfg-size-check: ""
+    spec:
+      bfcfgParameters:
+        - UPDATE_ATF_UEFI=yes
+        - UPDATE_DPU_OS=yes
+        - WITH_NIC_FW_UPDATE=yes
+      configFiles:
+        - operation: override
+          path: /etc/mellanox/mlnx-bf.conf
+          permissions: "0644"
+          raw: |
+            ALLOW_SHARED_RQ="no"
+            IPSEC_FULL_OFFLOAD="no"
+            ENABLE_ESWITCH_MULTIPORT="yes"
+        - operation: override
+          path: /etc/mellanox/mlnx-ovs.conf
+          permissions: "0644"
+          raw: |
+            CREATE_OVS_BRIDGES="no"
+            OVS_DOCA="yes"
+        - operation: override
+          path: /etc/mellanox/mlnx-sf.conf
+          permissions: "0644"
+          raw: ""
+        {{- with index . "oobNetwork" }}
+        {{- with index . "static" }}
+        - operation: override
+          path: /etc/NetworkManager/system-connections/oob_net0.nmconnection
+          type: cloud-init
+          permissions: "0600"
+          raw: |
+            [connection]
+            id=oob_net0
+            type=ethernet
+            interface-name=oob_net0
+            autoconnect=true
+            autoconnect-priority=100
+
+            [ipv4]
+            method=manual
+            address1={{ .ip }}/{{ .prefixLength }},{{ .gateway }}
+            dns={{ range .nameservers.addresses }}{{ . }};{{ end }}
+
+            [ipv6]
+            method=disabled
+        {{- end }}
+        {{- end }}
+      grub:
+        kernelParameters:
+          - console=hvc0
+          - console=ttyAMA0
+          - earlycon=pl011,0x13010000
+          - net.ifnames=0
+          - biosdevname=0
+          - iommu.passthrough=1
+          - cgroup_no_v1=net_prio,net_cls
+          - hugepagesz=2048kB
+          - hugepages=250
+      nvconfig:
+        - device: "*"
+          parameters:
+            - PF_BAR2_ENABLE=0
+            - PER_PF_NUM_SF=1
+            - PF_TOTAL_SF=20
+            - PF_SF_BAR_SIZE=10
+            - NUM_PF_MSIX_VALID=0
+            - PF_NUM_PF_MSIX_VALID=1
+            - PF_NUM_PF_MSIX=228
+            - INTERNAL_CPU_MODEL=1
+            - INTERNAL_CPU_OFFLOAD_ENGINE=0
+            - SRIOV_EN=1
+            - NUM_OF_VFS=<NUM_VFS>
+            - LAG_RESOURCE_ALLOCATION=1
+            - LINK_TYPE_P1=ETH
+            - LINK_TYPE_P2=ETH
+      ovs:
+        rawConfigScript: |
+          _ovs-vsctl() {
+            ovs-vsctl --no-wait --timeout 15 "$@"
+          }
+
+          # Remove default OVS configuration on the DPU and ensure no leftovers on the OVS kernel side
+          _ovs-vsctl --if-exists del-br ovsbr1
+          _ovs-vsctl --if-exists del-br ovsbr2
+          ovs-appctl --timeout 15 dpctl/del-dp system@ovs-system || true
+
+          _ovs-vsctl set Open_vSwitch . other_config:doca-init=true
+          _ovs-vsctl set Open_vSwitch . other_config:dpdk-max-memzones=50000
+          _ovs-vsctl set Open_vSwitch . other_config:hw-offload=true
+          _ovs-vsctl set Open_vSwitch . other_config:pmd-quiet-idle=true
+          _ovs-vsctl set Open_vSwitch . other_config:max-idle=20000
+          _ovs-vsctl set Open_vSwitch . other_config:max-revalidator=5000
+          _ovs-vsctl remove Open_vSwitch . other_config default-datapath-type || true
+
+          _ovs-vsctl --may-exist add-br br-sfc
+          _ovs-vsctl set bridge br-sfc datapath_type=netdev
+          _ovs-vsctl set bridge br-sfc fail_mode=secure
+          _ovs-vsctl --may-exist add-port br-sfc p0
+          _ovs-vsctl set Interface p0 type=dpdk
+          _ovs-vsctl set Interface p0 mtu_request=9216
+          _ovs-vsctl set Port p0 external_ids:dpf-type=physical
+          _ovs-vsctl set Interface p0 external_ids:hbn_uplink=p0_if
+          _ovs-vsctl --may-exist add-port br-sfc p1
+          _ovs-vsctl set Interface p1 type=dpdk
+          _ovs-vsctl set Interface p1 mtu_request=9216
+          _ovs-vsctl set Port p1 external_ids:dpf-type=physical
+          _ovs-vsctl set Interface p1 external_ids:hbn_uplink=p1_if
+          _ovs-vsctl --if-exists del-br br-hbn
+          _ovs-vsctl --may-exist add-br br-hbn
+          _ovs-vsctl set bridge br-hbn datapath_type=netdev
+          _ovs-vsctl set bridge br-hbn fail_mode=secure

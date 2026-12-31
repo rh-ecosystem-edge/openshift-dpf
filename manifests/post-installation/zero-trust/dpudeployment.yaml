@@ -7,7 +7,7 @@ metadata:
 spec:
   dpus:
     bfb: bf-bundle
-    flavor: flavor-zt
+    flavorTemplate: flavor-zt-template
     dpuSetStrategy:
       type: RollingUpdate
     nodeEffect:
