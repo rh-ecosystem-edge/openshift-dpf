@@ -45,9 +45,12 @@ HOST_TRUSTED_SPECIAL_FILES=(
 function prepare_zero_trust_provisioning_manifests() {
     log [INFO] "Preparing Zero Trust DPUFlavor, BFB, and DPUDeployment manifests..."
 
+    # The template replaces the standalone DPUFlavor. Remove stale output from
+    # earlier runs so it is not applied alongside the generated flavors.
+    rm -f "${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml"
     update_file_multi_replace \
-        "${ZERO_TRUST_POST_INSTALL_DIR}/dpuflavor.yaml" \
-        "${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml" \
+        "${ZERO_TRUST_POST_INSTALL_DIR}/dpuflavortemplate.yaml" \
+        "${GENERATED_POST_INSTALL_DIR}/dpuflavortemplate.yaml" \
         "<NUM_VFS>" "${NUM_VFS}"
 
     resolve_bfb_versions || return 1
@@ -212,7 +215,7 @@ function verify_zero_trust_dpudeployment_created() {
 # wait_for_dpfhcp_provisioner_ready() lives in utils.sh, shared with the tenant flow.
 
 function apply_zero_trust_provisioning_manifests() {
-    local flavor_manifest="${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml"
+    local flavor_manifest="${GENERATED_POST_INSTALL_DIR}/dpuflavortemplate.yaml"
     local bfb_manifest="${GENERATED_POST_INSTALL_DIR}/bfb.yaml"
     local deployment_manifest="${GENERATED_POST_INSTALL_DIR}/dpudeployment.yaml"
 
@@ -223,7 +226,7 @@ function apply_zero_trust_provisioning_manifests() {
         fi
     done
 
-    log [INFO] "Applying Zero Trust DPUFlavor..."
+    log [INFO] "Applying Zero Trust DPUFlavorTemplate..."
     retry 5 30 apply_manifest "${flavor_manifest}" true
 
     log [INFO] "Applying Zero Trust BFB..."
@@ -738,8 +741,8 @@ function apply_post_installation() {
     for file in "${GENERATED_POST_INSTALL_DIR}"/*.yaml; do
         if [ -f "$file" ]; then
             local filename=$(basename "$file")
-            # Skip dpudeployment.yaml as it will be applied last
-            if [[ "${filename}" != "dpudeployment.yaml" ]]; then
+            # Skip manifests applied explicitly below.
+            if [[ "${filename}" != "dpudeployment.yaml" && "${filename}" != "dpuflavortemplate.yaml" ]]; then
                 # Special handling for SCC - must be applied to hosted cluster
                 if [[ "${filename}" == "dpu-services-scc.yaml" ]]; then
                     if ! ensure_hosted_kubeconfig; then
@@ -977,6 +980,7 @@ function redeploy() {
     fi
 
     oc delete -f "${GENERATED_POST_INSTALL_DIR}/dpuflavor.yaml" || true
+    oc delete -f "${GENERATED_POST_INSTALL_DIR}/dpuflavortemplate.yaml" || true
 
     apply_post_installation
 

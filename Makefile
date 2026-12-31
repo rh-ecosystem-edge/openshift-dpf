@@ -1,5 +1,5 @@
 # Include environment variables (skip for targets that don't need a .env)
-ifeq ($(filter generate-env validate-env-files generate-env-test validate-env-test-files test-go-e2e help delete-zt-tenant-cluster,$(MAKECMDGOALS)),)
+ifeq ($(filter generate-env validate-env-files generate-env-test validate-env-test-files test-go-e2e test-manifest help delete-zt-tenant-cluster,$(MAKECMDGOALS)),)
 include .env
 export
 endif
@@ -595,6 +595,10 @@ test-go-e2e:
 		-ginkgo.label-filter="$(E2E_GO_LABEL_FILTER)" \
 		-env-file="$(E2E_ENV_FILE)"
 
+.PHONY: test-manifest
+test-manifest:
+	cd test && GOTOOLCHAIN=auto go test ./manifest -v
+
 # Traffic Flow Tests
 .PHONY: run-traffic-flow-tests
 run-traffic-flow-tests:
@@ -918,6 +922,7 @@ help:
 	@echo ""
 	@echo "E2E Tests:"
 	@echo "  test-go-e2e            - Run Go e2e tests (E2E_GO_LABEL_FILTER=dpudeployment-lifecycle)"
+	@echo "  test-manifest          - Validate the Zero Trust DPUFlavorTemplate against DPUFlavor"
 	@echo ""
 	@echo "Traffic Flow Tests:"
 	@echo "  run-traffic-flow-tests - Run kubernetes-traffic-flow-tests for network validation"
