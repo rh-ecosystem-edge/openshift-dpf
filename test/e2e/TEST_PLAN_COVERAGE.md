@@ -68,6 +68,9 @@ These selectors exist to organize execution but are not assigned test-plan IDs b
 | `dpudeployment` | Component selector for imported readiness and disruptive-upgrade checks; distinct from `dpudeployment-lifecycle`. |
 | `requires-nodes` | Modifier for imported checks that require discovered DPU nodes. |
 | `disruptive` | Modifier for tests that intentionally exercise upgrade, drain, hold, or recovery behavior. |
+| `host-mapping-hardware` | Four ordered hardware specs: real DPU/DPUNode readiness, BMH mapping before tenant release, host release through a Ready tenant Node, and final mapping/DPU health. Operational coverage only; disabled unless explicitly enabled and not selected during ordinary validation. |
+
+Synthetic `host-mapping` coverage runs in the `dpf-hcp-provisioner-operator` AWS E2E job. No new `TC-*` test-plan ID is assigned to it. The `host-mapping-hardware` selector is owned by this repository and is reserved for the separate opt-in hardware suite. No test-plan ID is assigned to that operational coverage.
 
 ## Smoke selection
 
@@ -84,7 +87,13 @@ The authoritative job definitions are in [`openshift/release`](https://github.co
 | Daily `daily-e2e-doca4` (main) | Daily at `00:30 UTC`; `metal-dpf-doca4` cluster profile | Deploy cluster → load kubeconfig → sanity → network tests → node-density CNI → DPF E2E | [main job target](https://github.com/openshift/release/blob/main/ci-operator/config/rh-ecosystem-edge/openshift-dpf/rh-ecosystem-edge-openshift-dpf-main.yaml#L28-L62); [generated periodic Prow job](https://github.com/openshift/release/blob/main/ci-operator/jobs/rh-ecosystem-edge/openshift-dpf/rh-ecosystem-edge-openshift-dpf-main-periodics.yaml#L1-L47) |
 | Biweekly `biweekly-e2e-doca8` (release-4.22) | Mondays and Wednesdays at `00:30 UTC` (`30 0 * * 1,3`); `metal-dpf-doca8` cluster profile | Deploy cluster → load kubeconfig → sanity → network tests → DPF E2E | [release-4.22 job target](https://github.com/openshift/release/blob/main/ci-operator/config/rh-ecosystem-edge/openshift-dpf/rh-ecosystem-edge-openshift-dpf-release-4.22.yaml#L28-L58); [generated periodic Prow job](https://github.com/openshift/release/blob/main/ci-operator/jobs/rh-ecosystem-edge/openshift-dpf/rh-ecosystem-edge-openshift-dpf-release-4.22-periodics.yaml#L1-L47) |
 
-Both periodic pipelines run the full DPF Go E2E suite: the release step defines `E2E_GO_LABEL_FILTER` with an empty default and invokes the E2E command without setting a filter. The release step definition and command are documented in [`dpf-hypervisor-e2e-ref.yaml`](https://github.com/openshift/release/blob/main/ci-operator/step-registry/dpf/hypervisor/e2e/dpf-hypervisor-e2e-ref.yaml#L15-L24) and [`dpf-hypervisor-e2e-commands.sh`](https://github.com/openshift/release/blob/main/ci-operator/step-registry/dpf/hypervisor/e2e/dpf-hypervisor-e2e-commands.sh#L10-L14). Both jobs also attach `gather-extra` and `gather-must-gather` post steps for artifacts.
+Both periodic pipelines run the ordinary full DPF Go E2E suite. The shared `dpf-hypervisor-e2e` step defaults `E2E_GO_LABEL_FILTER` to `"!host-mapping && !host-mapping-hardware"`, so these jobs exclude both mapping suites. The release step definition and command are documented in [`dpf-hypervisor-e2e-ref.yaml`](https://github.com/openshift/release/blob/main/ci-operator/step-registry/dpf/hypervisor/e2e/dpf-hypervisor-e2e-ref.yaml#L15-L24) and [`dpf-hypervisor-e2e-commands.sh`](https://github.com/openshift/release/blob/main/ci-operator/step-registry/dpf/hypervisor/e2e/dpf-hypervisor-e2e-commands.sh#L10-L14). Both jobs also attach `gather-extra` and `gather-must-gather` post steps for artifacts.
+
+## Host-mapping coverage
+
+Synthetic `host-mapping` coverage runs in the `dpf-hcp-provisioner-operator` AWS E2E job, not in an openshift-dpf Prow job. The 45-spec suite moved there from openshift-dpf, and the old doca4 synthetic job was removed. No `TC-*` test-plan ID is assigned to it.
+
+The `host-mapping-hardware` selector belongs to this repository's separate opt-in hardware suite. It is operational coverage with four ordered specs against a configured real BMH/DPU pair and tenant cluster, and no test-plan ID is assigned. The suite is disabled unless `ZT_ASSISTED_FLOW_HARDWARE_ENABLED=true`. No hardware Prow job is defined, so ordinary periodic jobs do not run it.
 
 ## Updating this matrix
 
