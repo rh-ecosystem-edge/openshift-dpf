@@ -34,6 +34,22 @@ type TestConfig struct {
 	ClusterHealthTimeout time.Duration
 }
 
+type ztAssistedFlowHardwareConfig struct {
+	enabled                bool
+	bmhNamespace           string
+	bmhName                string
+	dpuDevice              string
+	dpuNode                string
+	expectedSerial         string
+	infraEnv               string
+	tenantNamespace        string
+	tenantCluster          string
+	tenantKubeconfigSecret string
+	allowReprovision       bool
+	timeout                time.Duration
+	interval               time.Duration
+}
+
 var cfg TestConfig
 
 func init() {
@@ -77,6 +93,64 @@ func LoadConfig() error {
 		return err
 	}
 	cfg.ClusterHealthTimeout = clusterHealthTimeout
+	return nil
+}
+
+func loadZTAssistedFlowHardwareConfig() (ztAssistedFlowHardwareConfig, error) {
+	cfg := ztAssistedFlowHardwareConfig{
+		enabled:          envOrDefaultBool("ZT_ASSISTED_FLOW_HARDWARE_ENABLED", false),
+		bmhNamespace:     envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_BMH_NAMESPACE", ""),
+		bmhName:          envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_BMH_NAME", ""),
+		dpuDevice:        envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_DPU_DEVICE", ""),
+		dpuNode:          envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_DPU_NODE", ""),
+		expectedSerial:   envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_EXPECTED_SERIAL", ""),
+		infraEnv:         envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_INFRA_ENV", ""),
+		tenantNamespace:  envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_TENANT_CLUSTER_NAMESPACE", ""),
+		tenantCluster:    envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_TENANT_CLUSTER_NAME", ""),
+		allowReprovision: envOrDefaultBool("ZT_ASSISTED_FLOW_HARDWARE_ALLOW_REPROVISION", false),
+	}
+	cfg.tenantKubeconfigSecret = envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_TENANT_KUBECONFIG_SECRET", "")
+	if cfg.tenantKubeconfigSecret == "" && cfg.tenantCluster != "" {
+		cfg.tenantKubeconfigSecret = cfg.tenantCluster + "-admin-kubeconfig"
+	}
+	if !cfg.enabled {
+		return cfg, nil
+	}
+	var err error
+	cfg.timeout, err = parsePositiveDuration("ZT_ASSISTED_FLOW_HARDWARE_TIMEOUT", envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_TIMEOUT", "45m"))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.interval, err = parsePositiveDuration("ZT_ASSISTED_FLOW_HARDWARE_INTERVAL", envOrDefault("ZT_ASSISTED_FLOW_HARDWARE_INTERVAL", "10s"))
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func validateZTAssistedFlowHardwareConfig(cfg ztAssistedFlowHardwareConfig) error {
+	if !cfg.enabled {
+		return nil
+	}
+
+	required := []struct {
+		key   string
+		value string
+	}{
+		{"ZT_ASSISTED_FLOW_HARDWARE_BMH_NAMESPACE", cfg.bmhNamespace},
+		{"ZT_ASSISTED_FLOW_HARDWARE_BMH_NAME", cfg.bmhName},
+		{"ZT_ASSISTED_FLOW_HARDWARE_DPU_DEVICE", cfg.dpuDevice},
+		{"ZT_ASSISTED_FLOW_HARDWARE_DPU_NODE", cfg.dpuNode},
+		{"ZT_ASSISTED_FLOW_HARDWARE_EXPECTED_SERIAL", cfg.expectedSerial},
+		{"ZT_ASSISTED_FLOW_HARDWARE_INFRA_ENV", cfg.infraEnv},
+		{"ZT_ASSISTED_FLOW_HARDWARE_TENANT_CLUSTER_NAMESPACE", cfg.tenantNamespace},
+		{"ZT_ASSISTED_FLOW_HARDWARE_TENANT_CLUSTER_NAME", cfg.tenantCluster},
+	}
+	for _, field := range required {
+		if field.value == "" {
+			return fmt.Errorf("%s must be set when ZT_ASSISTED_FLOW_HARDWARE_ENABLED=true", field.key)
+		}
+	}
 	return nil
 }
 

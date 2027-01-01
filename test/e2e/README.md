@@ -136,6 +136,42 @@ Use `-ginkgo.label-filter=<label>` or `E2E_GO_LABEL_FILTER=<label> make test-go-
 | `TC-CONF` | Prow conformance job | TC-CONF-001 is selected with the platform-specific conformance job. |
 | Other operational suites | `hosted-upgrade`; `upstream && dpudeployment` | Implementations exist, but the current confirmed mapping does not assign TC-UPG or TC-SVCUPG IDs to them. Do not infer case coverage from these labels or PR #245's matrix. |
 
+### Host-mapping coverage
+
+The synthetic `host-mapping` suite runs in the `dpf-hcp-provisioner-operator` AWS E2E job, not in this repository. It has 45 specs covering explicit BMH association, firmware serial fallback and ambiguity, the customer release step that adds the InfraEnv label, and tenant attribution through Agent, AgentMachine, and Machine. The old doca4 synthetic Prow job was removed.
+
+This repository owns only the `host-mapping-hardware` selector, a separate opt-in hardware suite with four ordered specs against one real BMH/DPU pair and tenant cluster. The specs wait for the real DPU and DPUNode to become Ready, check the BMH mapping before tenant release, release the host and wait for a Ready tenant Node, and verify the final mapping and DPU health. Do not select it during ordinary development or validation. The shared `dpf-hypervisor-e2e` Prow step defaults to `E2E_GO_LABEL_FILTER="!host-mapping && !host-mapping-hardware"`, so ordinary full-suite jobs exclude both mapping labels. No hardware Prow job is defined.
+
+The hardware suite is disabled unless `ZT_ASSISTED_FLOW_HARDWARE_ENABLED=true`. When it is enabled, these variables are required:
+
+| Variable | Purpose |
+| --- | --- |
+| `ZT_ASSISTED_FLOW_HARDWARE_BMH_NAMESPACE` | Namespace of the real BareMetalHost. |
+| `ZT_ASSISTED_FLOW_HARDWARE_BMH_NAME` | Name of the real BareMetalHost. |
+| `ZT_ASSISTED_FLOW_HARDWARE_DPU_DEVICE` | DPUDevice that must be Ready and mapped. |
+| `ZT_ASSISTED_FLOW_HARDWARE_DPU_NODE` | DPUNode that must be Ready and mapped. |
+| `ZT_ASSISTED_FLOW_HARDWARE_EXPECTED_SERIAL` | Required DPUDevice/DPU serial number; the suite fails if the target serial differs. |
+| `ZT_ASSISTED_FLOW_HARDWARE_INFRA_ENV` | InfraEnv label value used to release the BMH to Assisted. |
+| `ZT_ASSISTED_FLOW_HARDWARE_TENANT_CLUSTER_NAMESPACE` | Tenant Agent namespace, matching the HostedCluster `spec.platform.agent.agentNamespace`. This is not the HostedCluster namespace. |
+| `ZT_ASSISTED_FLOW_HARDWARE_TENANT_CLUSTER_NAME` | Tenant HostedCluster name used for Agent binding and the tenant Node check. |
+
+The tenant BMH template sets `host.dpu.hcp.io/dpu-node` to `<DPF_NAMESPACE>/dpu-node-worker-<N>` for each worker.
+
+Optional variables:
+
+- `ZT_ASSISTED_FLOW_HARDWARE_TENANT_KUBECONFIG_SECRET` defaults to `<tenant-cluster-name>-admin-kubeconfig` in the HostedCluster namespace (`CLUSTERS_NAMESPACE`).
+- `ZT_ASSISTED_FLOW_HARDWARE_ALLOW_REPROVISION` defaults to `false`.
+- `ZT_ASSISTED_FLOW_HARDWARE_TIMEOUT` defaults to `45m`, and `ZT_ASSISTED_FLOW_HARDWARE_INTERVAL` defaults to `10s`.
+
+There are two modes:
+
+- Default (`ZT_ASSISTED_FLOW_HARDWARE_ALLOW_REPROVISION=false`): leaves the existing DPU in place, waits for the DPU, DPUNode, and DPU cluster Node to become Ready, and requires the DPUDeployment to be Ready during preflight.
+- `ZT_ASSISTED_FLOW_HARDWARE_ALLOW_REPROVISION=true`: deletes the existing DPU for the configured DPUDevice with a UID precondition, releases the `DPUNodeMaintenance` external-nodeeffect hold, and waits for a replacement DPU UID. Preflight does not require the DPUDeployment to be Ready in this mode.
+
+The suite never deletes the DPUNode, BMH, Agent, Machine, or tenant Node, and it does not roll back after Assisted starts. Once the suite releases the BMH, cleanup leaves the InfraEnv label unchanged and logs that manual cleanup is required. It never removes the label after release, because an Agent may appear after the last check.
+
+Preflight rejects a paused or detached BMH unless it is already `provisioned`, which is the normal Assisted Service terminal state and allows reruns against a completed host.
+
 Run a local shared suite from the repository root with:
 
 ```bash
@@ -146,6 +182,16 @@ Or, from the `test/` directory:
 
 ```bash
 go test ./e2e -ginkgo.label-filter=dpudeployment-lifecycle
+```
+
+Run the hardware suite with its target variables set in `.env.test`. The env file is loaded over shell values, so set the hardware target there rather than exporting it. For example:
+
+```bash
+E2E_GO_LABEL_FILTER=host-mapping-hardware \
+E2E_GO_TIMEOUT=2h \
+E2E_GINKGO_TIMEOUT=110m \
+E2E_GINKGO_GRACE_PERIOD=10m \
+make test-go-e2e
 ```
 
 ### TC-LOG suite

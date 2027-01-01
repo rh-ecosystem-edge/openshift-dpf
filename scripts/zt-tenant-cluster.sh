@@ -396,6 +396,8 @@ apply_tenant_bmhs() {
         if [[ "${BMH_ENABLE_INSPECTION}" == "true" ]]; then
             bmh_inspection_mode="agent"
         fi
+        local dpu_node_name
+        dpu_node_name="$(zero_trust_dpu_node_name "${host}")"
 
         process_template \
             "${MANIFESTS_DIR}/zt-tenant/bmc-secret-tenant-template.yaml" \
@@ -414,7 +416,9 @@ apply_tenant_bmhs() {
             "<BOOT_MAC>" "$boot_mac" \
             "<BMC_IP>" "$bmc_ip" \
             "<ROOT_DEVICE>" "$root_dev" \
-            "<BMH_INSPECTION_MODE>" "$bmh_inspection_mode"
+            "<BMH_INSPECTION_MODE>" "$bmh_inspection_mode" \
+            "<DPF_NAMESPACE>" "${DPF_NAMESPACE:-dpf-operator-system}" \
+            "<DPU_NODE_NAME>" "$dpu_node_name"
 
         retry 5 10 apply_manifest "${ZT_TENANT_GENERATED_DIR}/${name}-bmc-secret.yaml" true
         retry 5 10 apply_manifest "${ZT_TENANT_GENERATED_DIR}/${name}-bmh.yaml" true

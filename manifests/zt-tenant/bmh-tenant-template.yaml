@@ -5,6 +5,8 @@ metadata:
   namespace: <ZT_TENANT_AGENT_NAMESPACE>
   labels:
     infraenvs.agent-install.openshift.io: <INFRAENV_NAME>
+  annotations:
+    host.dpu.hcp.io/dpu-node: <DPF_NAMESPACE>/<DPU_NODE_NAME>
 spec:
   online: true
   automatedCleaningMode: disabled
