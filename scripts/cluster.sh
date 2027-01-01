@@ -388,8 +388,9 @@ function wait_for_cluster_status() {
     local status=$1
     local max_retries=${2:-120}
     local sleep_time=${3:-60}
+    local fail_statuses=${4:-}
     local retries=0
-    
+
     log "INFO" "Waiting for cluster ${CLUSTER_NAME} to reach status: ${status}"
     while [ $retries -lt $max_retries ]; do
         # Capture aicli output, handle potential failures
@@ -399,6 +400,12 @@ function wait_for_cluster_status() {
             sleep $sleep_time
             continue
         fi
+        case "$current_status" in
+            error|cancelled)
+                log "ERROR" "Cluster ${CLUSTER_NAME} entered status '${current_status}' while waiting for '${status}'"
+                return 3
+                ;;
+        esac
         # If waiting for an intermediate status but cluster is already installed, skip
         if [ "$current_status" == "installed" ] && [ "$status" != "installed" ]; then
             log "INFO" "Cluster ${CLUSTER_NAME} is already installed. Skipping wait for '${status}'."
@@ -413,14 +420,36 @@ function wait_for_cluster_status() {
             log "INFO" "Cluster ${CLUSTER_NAME} reached status: ${status}"
             return 0
         fi
+        if [ -n "$current_status" ] && [ -n "$fail_statuses" ] && [[ " ${fail_statuses} " == *" ${current_status} "* ]]; then
+            log "WARN" "Cluster ${CLUSTER_NAME} entered status '${current_status}' while waiting for '${status}'"
+            return 2
+        fi
         log "DEBUG" "Attempt $retries of $MAX_RETRIES. Waiting $SLEEP_TIME seconds..."
         log "INFO" "Waiting for status ${status}... (attempt $((retries + 1))/${max_retries}) current_status is ${current_status}..."
         sleep $sleep_time
         retries=$((retries + 1))
     done
-    
+
     log "ERROR" "Timeout waiting for cluster ${CLUSTER_NAME} to reach status: ${status}"
     return 1
+}
+
+function _start_cluster_install_attempt() {
+    log "INFO" "Starting installation for cluster ${CLUSTER_NAME}..."
+    if ! aicli start cluster "${CLUSTER_NAME}"; then
+        INSTALL_START_STATUS=1
+        return 0
+    fi
+
+    INSTALL_START_STATUS=0
+    wait_for_cluster_status "preparing-for-installation" 20 60 || INSTALL_START_STATUS=$?
+    if [ "$INSTALL_START_STATUS" -eq 0 ]; then
+        wait_for_cluster_status "installing" 20 60 "ready" || INSTALL_START_STATUS=$?
+    fi
+    if [ "$INSTALL_START_STATUS" -eq 2 ]; then
+        return 1
+    fi
+    return 0
 }
 
 function start_cluster_installation() {
@@ -436,12 +465,18 @@ function start_cluster_installation() {
 
     log "INFO" "Waiting for cluster to be ready..."
     wait_for_cluster_status "ready"
-    aicli start cluster ${CLUSTER_NAME}
+
+    INSTALL_START_STATUS=0
+    retry 3 0 --no-dump-on-failure _start_cluster_install_attempt || return 1
+    if [ "$INSTALL_START_STATUS" -ne 0 ]; then
+        return "$INSTALL_START_STATUS"
+    fi
+
     log "INFO" "Waiting for cluster to be finalizing..."
-    wait_for_cluster_status "finalizing"
+    wait_for_cluster_status "finalizing" 120 60 "ready"
 
     log "INFO" "Waiting for installation to complete..."
-    wait_for_cluster_status "installed"
+    wait_for_cluster_status "installed" 120 60 "ready"
     log "INFO" "Cluster installation completed successfully"
     get_kubeconfig
 
